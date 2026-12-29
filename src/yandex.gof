@@ -1,0 +1,1051 @@
+#include "std/types.gof"
+#include "std/io.gof"
+#include "std/fs.gof"
+
+#include "./tracks.gof"
+#include "std/json.gof"
+
+extern pub func int ya_http_get[CStr url, CStr oauth_token, CStr out, int cap, *int status_out]
+extern pub func int ya_http_post_form[CStr url, CStr oauth_token, CStr form_body, CStr out, int cap, *int status_out]
+
+#define JSON_BUF_CAP 524288
+
+var json_buf char[JSON_BUF_CAP]
+var json_len int      = 0
+var js_span_start int = 0
+var js_span_len int   = 0
+
+func int _js_advance[int p]
+    var r int;
+    &r &json_buf[0] json_len p call json_advance_delims !<
+    r return
+end
+
+func int _js_key[*string key, int lo, int hi]
+    var r int;
+    &r &json_buf[0] json_len key.data key.len lo hi call json_find_key !<
+    r return
+end
+
+func bool _js_quoted[int i]
+    var p int;
+    var c int;
+    var e int;
+
+    &p &json_buf[0] json_len i call json_ws_skip !<
+
+    p json_len >= if
+        false return
+    end
+
+    &c json_buf[p] typecast int !<
+    c 34 != if
+        false return
+    end
+
+    &js_span_start p 1 + !<
+    &e &json_buf[0] json_len p call json_string_end !<
+    e 0 < if
+        false return
+    end
+
+    &js_span_len e js_span_start - 1 - !<
+    true return
+end
+
+func int _js_skip[int i]
+    var r int;
+    &r &json_buf[0] json_len i call json_skip_value !<
+    r return
+end
+
+func int _js_int[int i]
+    var r int;
+    &r &json_buf[0] json_len i call json_int_at !<
+    r return
+end
+
+#define YM_DETAIL_LIMIT 128
+#define YM_ARTIST_POOL  16384
+#define YM_TOKEN_CAP    320
+#define YM_FORMS_CAP    5120
+#define YM_TITLE_POOL   32768
+
+const YM_INFO_URL     = "https://login.yandex.ru/info?format=json"
+const YM_LIKES_PREFIX = "https://api.music.yandex.net/users/"
+const YM_LIKES_SUFFIX = "/likes/tracks?if-modified-since-revision=0"
+const YM_TRACKS_URL   = "https://api.music.yandex.net/tracks"
+const YM_CHART_URL    = "https://api.music.yandex.net/landing3/chart"
+
+const WM_WAVE_LAST_URL  = "https://api.music.yandex.net/rotor/wave/last"
+const WM_STATION_PREFIX = "https://api.music.yandex.net/rotor/station/"
+const WM_TRACKS_SUFFIX  = "/tracks"
+
+const FORM_KEY   = "track-ids="
+const FORM_SEP   = "&"
+const FORM_IDSEP = ":"
+const ARTIST_SEP = ", "
+
+const YM_EMPTY_TOKEN = ""
+
+const ST_FEED_PREFIX  = "Yandex Music · likes"
+const ST_FEED_ZERO    = "Yandex Music · no likes yet"
+const ST_CHART_PREFIX = "Yandex Music · chart"
+
+var forms_buf char[YM_FORMS_CAP]
+var url_buf char[256]
+var token_buf char[YM_TOKEN_CAP]
+var token_len int = 0
+var artist_pool char[YM_ARTIST_POOL]
+var artist_pool_used int = 0
+var id_pool char[8192]
+var id_pool_used int = 0
+var title_pool char[YM_TITLE_POOL]
+var title_pool_used int = 0
+var yam_http_status int = 0
+var yam_diag int        = 0
+var feed_is_chart int   = 0
+var station_buf char[64]
+
+var feed_status_buf char[96]
+var feed_status string
+
+func void _feed_finish[int di]
+    &feed_status_buf[di] '\0' !<
+    &feed_status.data &feed_status_buf[0] !<
+    &feed_status.len di !<
+end
+
+func void _yam_status_from_sv[*string sv]
+    var nd int;
+    &nd &feed_status_buf[0] 0 sv.data sv.len call copy_bytes !<
+    nd call _feed_finish
+end
+
+func void _yam_set_zero_status[]
+    ST_FEED_ZERO call _yam_status_from_sv
+end
+
+func void _yam_set_loaded_status[]
+    ST_FEED_PREFIX call _yam_status_from_sv
+end
+
+func void _yam_set_chart_status[]
+    ST_CHART_PREFIX call _yam_status_from_sv
+end
+
+// Read the OAuth token from YM_TOKEN.txt in the working directory.
+func bool _yam_read_token[]
+    var n int;
+    var ch char;
+    var ci int;
+    var ti int;
+    var stop bool = false;
+
+    &n "YM_TOKEN.txt" &token_buf[0] YM_TOKEN_CAP 1 - call read_file_into !<
+    n 0 <= if
+        &n "yamufra/YM_TOKEN.txt" &token_buf[0] YM_TOKEN_CAP 1 - call read_file_into !<
+    end
+
+    n 0 <= if
+        false return
+    end
+
+    while stop lnot do
+        n 0 > if
+            &ti n 1 - !<
+            &ch token_buf[ti] !<
+            &ci ch typecast int !<
+            ci 10 == if
+                &n n 1 - !<
+            else
+                ci 13 == if
+                    &n n 1 - !<
+                else
+                    ci 32 == if
+                        &n n 1 - !<
+                    else
+                        &stop true !<
+                    end
+                end
+            end
+        else
+            &stop true !<
+        end
+    end
+
+    &token_buf[n] '\0' !<
+    &token_len n !<
+
+    true return
+end
+
+// Resolve the account id via login.yandex.ru/info.
+func int _yam_fetch_uid[]
+    var n int;
+    var k int;
+    var u int;
+
+    &yam_diag 0 !<
+
+    &n YM_INFO_URL.data &token_buf[0] &json_buf[0] JSON_BUF_CAP &yam_http_status call ya_http_get !<
+    &json_len n !<
+
+    n 0 <= if
+        &yam_diag 1 !<
+        0 return
+    end
+
+    &k "id" 0 json_len call _js_key !<
+    k 0 < if
+        &yam_diag 2 !<
+        0 return
+    end
+
+    &u k call _js_int !<
+    u 0 <= if
+        &yam_diag 3 !<
+    end
+
+    u return
+end
+
+func int _yam_build_likes_url[int uid]
+    var di int;
+    var nd int;
+
+    &di 0 !<
+
+    &nd &url_buf[0] di YM_LIKES_PREFIX.data YM_LIKES_PREFIX.len call copy_bytes !<
+    &di nd !<
+
+    &nd &url_buf[0] di uid call _yam_put_long !<
+    &di nd !<
+
+    &nd &url_buf[0] di YM_LIKES_SUFFIX.data YM_LIKES_SUFFIX.len call copy_bytes !<
+    &di nd !<
+
+    &url_buf[di] '\0' !<
+
+    di return
+end
+
+func int _yam_put_long[CStr dst, int di, int v]
+    var rev char[24];
+    var cnt int = 0;
+    var idx int;
+    var neg bool = false;
+
+    v 0 < if
+        &neg true !<
+        &v v -1 * !<
+    end
+
+    v 0 == if
+        &rev[0] '0' !<
+        &cnt 1 !<
+    end
+
+    while v 0 > do
+        &rev[cnt] v 10 % '0' + !<
+        &cnt cnt 1 + !<
+        &v v 10 / !<
+    end
+
+    neg if
+        &dst[di] '-' !<
+        &di di 1 + !<
+    end
+
+    &idx cnt 1 - !<
+    while idx 0 >= do
+        &dst[di] rev[idx] !<
+        &di di 1 + !<
+        &idx idx 1 - !<
+    end
+
+    di return
+end
+
+// Fetch the likes feed listing (lightweight ids).
+func int _yam_fetch_likes[int uid]
+    var ulen int;
+    var n int;
+
+    &ulen uid call _yam_build_likes_url !<
+
+    &n &url_buf[0] &token_buf[0] &json_buf[0] JSON_BUF_CAP &yam_http_status call ya_http_get !<
+    &json_len n !<
+
+    n return
+end
+
+// Collect track ids from the likes listing JSON.
+func int _yam_collect_ids[]
+    var r int;
+    var lib int;
+    var tr int;
+    var tc int;
+    var p int;
+    var obj_lo int;
+    var obj_hi int;
+    var cc int;
+    var ki int;
+    var ka int;
+    var si int;
+    var sl int;
+    var ai int;
+    var al int;
+    var forms_i int = 0;
+    var count int   = 0;
+    var stop_now bool;
+    var chunk_ok bool;
+    var sok bool;
+    var aok bool;
+    var nd int;
+
+    &r "result" 0 json_len call _js_key !<
+    r 0 < if
+        -1 return
+    end
+
+    &lib "library" r json_len call _js_key !<
+    lib 0 < if
+        -1 return
+    end
+
+    &tr "tracks" lib json_len call _js_key !<
+    tr 0 < if
+        -1 return
+    end
+
+    &tc json_buf[tr] typecast int !<
+    tc 91 != if
+        -1 return
+    end
+
+    &p tr 1 + !<
+
+    while stop_now lnot do
+        &stop_now false !<
+
+        &p p call _js_advance !<
+
+        p json_len >= if
+            &stop_now true !<
+        else
+            &cc json_buf[p] typecast int !<
+            cc 93 == if
+                &stop_now true !<
+            end
+            cc 123 != if
+                &stop_now true !<
+            end
+        end
+
+        stop_now lnot if
+            &obj_lo p !<
+            &obj_hi obj_lo call _js_skip !<
+
+            obj_hi 0 < if
+
+                &p obj_lo 1 + !<
+            else
+                &chunk_ok true !<
+
+                &ki "id" obj_lo obj_hi call _js_key !<
+                ki 0 < if
+                    &chunk_ok false !<
+                end
+                ki 0 >= if
+                    &sok ki call _js_quoted !<
+                    sok lnot if
+                        &chunk_ok false !<
+                    end
+                    chunk_ok if
+                        &si js_span_start !<
+                        &sl js_span_len !<
+                    end
+                end
+
+                &ka "albumId" obj_lo obj_hi call _js_key !<
+                ka 0 < if
+                    &chunk_ok false !<
+                end
+                ka 0 >= if
+                    &aok ka call _js_quoted !<
+                    aok lnot if
+                        &chunk_ok false !<
+                    end
+                    chunk_ok if
+                        &ai js_span_start !<
+                        &al js_span_len !<
+                    end
+                end
+
+                chunk_ok if
+                    forms_i YM_DETAIL_LIMIT 40 * 64 - < if
+                        count 0 > if
+                            &nd &forms_buf[0] forms_i FORM_SEP.data FORM_SEP.len call copy_bytes !<
+                            &forms_i nd !<
+                        end
+
+                        &nd &forms_buf[0] forms_i FORM_KEY.data FORM_KEY.len call copy_bytes !<
+                        &forms_i nd !<
+
+                        &nd &forms_buf[0] forms_i &json_buf[si] sl call copy_bytes !<
+                        &forms_i nd !<
+
+                        &nd &forms_buf[0] forms_i FORM_IDSEP.data FORM_IDSEP.len call copy_bytes !<
+                        &forms_i nd !<
+
+                        &nd &forms_buf[0] forms_i &json_buf[ai] al call copy_bytes !<
+                        &forms_i nd !<
+
+                        &count count 1 + !<
+
+                        count YM_DETAIL_LIMIT >= if
+                            &stop_now true !<
+                        end
+                    end
+                end
+
+                &p obj_hi !<
+            end
+        end
+    end
+
+    &forms_buf[forms_i] '\0' !<
+
+    count return
+end
+
+// Batch-fetch track details via POST /tracks (form-urlencoded).
+func int _yam_fetch_details[]
+    var n int;
+
+    &n YM_TRACKS_URL.data &token_buf[0] &forms_buf[0] &json_buf[0] JSON_BUF_CAP &yam_http_status call ya_http_post_form !<
+    &json_len n !<
+
+    n return
+end
+
+// Parse the details response into the catalog (skips null titles).
+func int _yam_populate[]
+    call tracks_reset
+    &artist_pool_used 0 !<
+    &title_pool_used 0 !<
+    &id_pool_used 0 !<
+
+    var r int;
+    var rc int;
+    var p int;
+    var obj_lo int;
+    var obj_hi int;
+    var cc int;
+    var kt int;
+    var ts int;
+    var tl int;
+    var title_ok bool;
+    var sok bool;
+    var ka int;
+    var kac int;
+    var ap int;
+    var acc int;
+    var ao_lo int;
+    var ao_hi int;
+    var kn int;
+    var nok bool;
+    var ns int;
+    var nl int;
+    var kd int;
+    var ms int;
+    var sec int;
+    var pool_mark int;
+    var tm int;
+    var kid int;
+    var kos bool;
+    var ids int;
+    var idl int;
+    var imark int;
+    var added int   = 0;
+    var skipped int = 0;
+    var stop_now bool;
+    var astop bool;
+    var nd int;
+
+    &r "result" 0 json_len call _js_key !<
+    r 0 < if
+        0 return
+    end
+
+    &rc json_buf[r] typecast int !<
+    rc 91 != if
+        0 return
+    end
+
+    &p r 1 + !<
+
+    while stop_now lnot do
+        &stop_now false !<
+
+        &p p call _js_advance !<
+
+        p json_len >= if
+            &stop_now true !<
+        else
+            &cc json_buf[p] typecast int !<
+            cc 93 == if
+                &stop_now true !<
+            end
+            cc 123 != if
+                &stop_now true !<
+            end
+        end
+
+        stop_now lnot if
+            &obj_lo p !<
+            &obj_hi obj_lo call _js_skip !<
+
+            obj_hi 0 < if
+                &p obj_lo 1 + !<
+            else
+
+                &title_ok false !<
+                &kt "title" obj_lo obj_hi call _js_key !<
+                kt 0 >= if
+                    &sok kt call _js_quoted !<
+                    sok if
+                        &ts js_span_start !<
+                        &tl js_span_len !<
+                        &title_ok true !<
+                    end
+                end
+
+                title_ok lnot if
+                    &skipped skipped 1 + !<
+                else
+
+                    &imark id_pool_used !<
+                    &kid "id" obj_lo obj_hi call _js_key !<
+                    kid 0 >= if
+                        &kos kid call _js_quoted !<
+                        kos if
+                            &ids js_span_start !<
+                            &idl js_span_len !<
+                            &nd &id_pool[0] id_pool_used &json_buf[ids] idl call copy_bytes !<
+                            &id_pool_used nd !<
+                        end
+                    end
+                    &id_pool[id_pool_used] '\0' !<
+                    &id_pool_used id_pool_used 1 + !<
+
+                    &pool_mark artist_pool_used !<
+
+                    &ka "artists" obj_lo obj_hi call _js_key !<
+                    ka 0 >= if
+                        &kac json_buf[ka] typecast int !<
+
+                        kac 91 == if
+                            &ap ka 1 + !<
+
+                            &astop false !<
+
+                            while astop lnot do
+                                &astop false !<
+
+                                &ap ap call _js_advance !<
+
+                                ap json_len >= if
+                                    &astop true !<
+                                else
+                                    &acc json_buf[ap] typecast int !<
+                                    acc 93 == if
+                                        &astop true !<
+                                    end
+                                    acc 123 != if
+                                        &astop true !<
+                                    end
+                                end
+
+                                astop lnot if
+                                    &ao_lo ap !<
+                                    &ao_hi ao_lo call _js_skip !<
+
+                                    ao_hi 0 < if
+                                        &ap ao_lo 1 + !<
+                                    else
+                                        &kn "name" ao_lo ao_hi call _js_key !<
+                                        kn 0 >= if
+                                            &nok kn call _js_quoted !<
+                                            nok if
+                                                &ns js_span_start !<
+                                                &nl js_span_len !<
+
+                                                artist_pool_used nl 4 + + YM_ARTIST_POOL < if
+
+                                                    artist_pool_used pool_mark > if
+                                                        &nd &artist_pool[0] artist_pool_used ARTIST_SEP.data ARTIST_SEP.len call copy_bytes !<
+                                                        &artist_pool_used nd !<
+                                                    end
+
+                                                    &nd &artist_pool[0] artist_pool_used &json_buf[ns] nl call copy_bytes !<
+                                                    &artist_pool_used nd !<
+                                                end
+                                            end
+                                        end
+                                    end
+                                    &ap ao_hi !<
+                                end
+                            end
+                        end
+                    end
+                end
+
+                artist_pool_used YM_ARTIST_POOL < if
+                    &artist_pool[artist_pool_used] '\0' !<
+                    &artist_pool_used artist_pool_used 1 + !<
+                end
+
+                &ms 0 !<
+                &kd "durationMs" obj_lo obj_hi call _js_key !<
+                kd 0 >= if
+                    &nd kd call _js_int !<
+                    &ms nd !<
+                end
+                &sec ms 1000 / !<
+
+                &tm title_pool_used !<
+
+                title_pool_used tl 2 + + YM_TITLE_POOL < if
+                    &nd &title_pool[0] title_pool_used &json_buf[ts] tl call copy_bytes !<
+                    &title_pool_used nd !<
+
+                    &title_pool[title_pool_used] '\0' !<
+                    &title_pool_used title_pool_used 1 + !<
+
+                    catalog_count TRACK_MAX < if
+                        &catalog[catalog_count].title_data &title_pool[tm] !<
+                        &catalog[catalog_count].artist_data &artist_pool[pool_mark] !<
+                        &catalog[catalog_count].track_id &id_pool[imark] !<
+                        &catalog[catalog_count].duration sec !<
+                        &catalog[catalog_count].liked true !<
+                        &catalog_count catalog_count 1 + !<
+                        &added added 1 + !<
+                    else
+                        &stop_now true !<
+                    end
+                else
+                    &stop_now true !<
+                end
+
+                &p obj_hi !<
+            end
+        end
+    end
+
+    skipped 0 > if
+        "Yamufra: skipped likes without a title: " print skipped print_int "\n" print
+    end
+
+    added return
+end
+
+// Parse nested track arrays (chart/wave) with inline metadata; wave_mode 1 = wave sequence.
+func int _yam_populate_nested[int wave_mode]
+    call tracks_reset
+    &artist_pool_used 0 !<
+    &title_pool_used 0 !<
+    &id_pool_used 0 !<
+
+    var r int;
+    var ch int;
+    var tr int;
+    var p int;
+    var obj_lo int;
+    var obj_hi int;
+    var cc int;
+    var tk int;
+    var tlo int;
+    var thi int;
+    var kt int;
+    var ts int;
+    var tl int;
+    var title_ok bool;
+    var sok bool;
+    var ka int;
+    var kac int;
+    var ap int;
+    var acc int;
+    var ao_lo int;
+    var ao_hi int;
+    var kn int;
+    var nok bool;
+    var ns int;
+    var nl int;
+    var kd int;
+    var ms int;
+    var sec int;
+    var pool_mark int;
+    var tm int;
+    var kid int;
+    var kos bool;
+    var ids int;
+    var idl int;
+    var imark int;
+    var added int   = 0;
+    var skipped int = 0;
+    var stop_now bool;
+    var astop bool;
+    var nd int;
+
+    &r "result" 0 json_len call _js_key !<
+    r 0 < if
+        0 return
+    end
+
+    wave_mode 1 == if
+
+        &tr "sequence" r json_len call _js_key !<
+        tr 0 < if
+            0 return
+        end
+    else
+
+        &ch "chart" r json_len call _js_key !<
+        ch 0 < if
+            0 return
+        end
+
+        &tr "tracks" ch json_len call _js_key !<
+        tr 0 < if
+            0 return
+        end
+    end
+
+    &cc json_buf[tr] typecast int !<
+    cc 91 != if
+        0 return
+    end
+
+    &p tr 1 + !<
+
+    while stop_now lnot do
+        &stop_now false !<
+
+        &p p call _js_advance !<
+
+        p json_len >= if
+            &stop_now true !<
+        else
+            &cc json_buf[p] typecast int !<
+            cc 93 == if
+                &stop_now true !<
+            end
+            cc 123 != if
+                &stop_now true !<
+            end
+        end
+
+        stop_now lnot if
+            &obj_lo p !<
+            &obj_hi obj_lo call _js_skip !<
+
+            obj_hi 0 < if
+
+                &p obj_lo 1 + !<
+            else
+
+                &tk "track" obj_lo obj_hi call _js_key !<
+                &thi -1 !<
+                tk 0 >= if
+                    &tlo tk !<
+                    &thi tlo call _js_skip !<
+                end
+
+                thi 0 >= if
+
+                    &title_ok false !<
+                    &kt "title" tlo thi call _js_key !<
+                    kt 0 >= if
+                        &sok kt call _js_quoted !<
+                        sok if
+                            &ts js_span_start !<
+                            &tl js_span_len !<
+                            &title_ok true !<
+                        end
+                    end
+
+                    title_ok lnot if
+                        &skipped skipped 1 + !<
+                    else
+
+                        &imark id_pool_used !<
+                        &kid "id" tlo thi call _js_key !<
+                        kid 0 >= if
+                            &kos kid call _js_quoted !<
+                            kos if
+                                &ids js_span_start !<
+                                &idl js_span_len !<
+                                &nd &id_pool[0] id_pool_used &json_buf[ids] idl call copy_bytes !<
+                                &id_pool_used nd !<
+                            end
+                        end
+                        &id_pool[id_pool_used] '\0' !<
+                        &id_pool_used id_pool_used 1 + !<
+
+                        &pool_mark artist_pool_used !<
+
+                        &ka "artists" tlo thi call _js_key !<
+                        ka 0 >= if
+                            &kac json_buf[ka] typecast int !<
+
+                            kac 91 == if
+                                &ap ka 1 + !<
+
+                                &astop false !<
+
+                                while astop lnot do
+                                    &astop false !<
+
+                                    &ap ap call _js_advance !<
+
+                                    ap json_len >= if
+                                        &astop true !<
+                                    else
+                                        &acc json_buf[ap] typecast int !<
+                                        acc 93 == if
+                                            &astop true !<
+                                        end
+                                        acc 123 != if
+                                            &astop true !<
+                                        end
+                                    end
+
+                                    astop lnot if
+                                        &ao_lo ap !<
+                                        &ao_hi ao_lo call _js_skip !<
+
+                                        ao_hi 0 < if
+                                            &ap ao_lo 1 + !<
+                                        else
+                                            &kn "name" ao_lo ao_hi call _js_key !<
+                                            kn 0 >= if
+                                                &nok kn call _js_quoted !<
+                                                nok if
+                                                    &ns js_span_start !<
+                                                    &nl js_span_len !<
+
+                                                    artist_pool_used nl 4 + + YM_ARTIST_POOL < if
+
+                                                        artist_pool_used pool_mark > if
+                                                            &nd &artist_pool[0] artist_pool_used ARTIST_SEP.data ARTIST_SEP.len call copy_bytes !<
+                                                            &artist_pool_used nd !<
+                                                        end
+
+                                                        &nd &artist_pool[0] artist_pool_used &json_buf[ns] nl call copy_bytes !<
+                                                        &artist_pool_used nd !<
+                                                    end
+                                                end
+                                            end
+                                        end
+                                        &ap ao_hi !<
+                                    end
+                                end
+                            end
+                        end
+
+                        artist_pool_used YM_ARTIST_POOL < if
+                            &artist_pool[artist_pool_used] '\0' !<
+                            &artist_pool_used artist_pool_used 1 + !<
+                        end
+
+                        &ms 0 !<
+                        &kd "durationMs" tlo thi call _js_key !<
+                        kd 0 >= if
+                            &nd kd call _js_int !<
+                            &ms nd !<
+                        end
+                        &sec ms 1000 / !<
+
+                        &tm title_pool_used !<
+
+                        title_pool_used tl 2 + + YM_TITLE_POOL < if
+                            &nd &title_pool[0] title_pool_used &json_buf[ts] tl call copy_bytes !<
+                            &title_pool_used nd !<
+
+                            &title_pool[title_pool_used] '\0' !<
+                            &title_pool_used title_pool_used 1 + !<
+
+                            catalog_count TRACK_MAX < if
+                                &catalog[catalog_count].title_data &title_pool[tm] !<
+                                &catalog[catalog_count].artist_data &artist_pool[pool_mark] !<
+                                &catalog[catalog_count].track_id &id_pool[imark] !<
+                                &catalog[catalog_count].duration sec !<
+                                &catalog[catalog_count].liked false !<
+                                &catalog_count catalog_count 1 + !<
+                                &added added 1 + !<
+                            else
+                                &stop_now true !<
+                            end
+                        else
+                            &stop_now true !<
+                        end
+                    end
+                else
+                    &skipped skipped 1 + !<
+                end
+
+                &p obj_hi !<
+            end
+        end
+    end
+
+    skipped 0 > if
+        "Yamufra: skipped chart entries without a title: " print skipped print_int "\n" print
+    end
+
+    added return
+end
+
+// Anonymous chart: fetch and populate; returns the track count or a negative code.
+func int _yam_chart_flow[]
+
+    var n int;
+    &n YM_CHART_URL.data YM_EMPTY_TOKEN.data &json_buf[0] JSON_BUF_CAP &yam_http_status call ya_http_get !<
+    &json_len n !<
+
+    n 0 <= if
+        "Yamufra: chart not fetched (http " print yam_http_status print_int ")\n" print
+        -1 return
+    end
+
+    var added int;
+    &added 0 call _yam_populate_nested !<
+    added 0 == if
+        "Yamufra: failed to extract tracks from the chart\n" print
+    end
+
+    added return
+end
+
+// Last wave station -> its track queue JSON; body size or a negative code.
+func int _yam_wave_fetch[]
+    var n int;
+    var k int;
+    var sok bool;
+    var sl int;
+    var nd int;
+    var oi int;
+    var si int;
+    var sch char;
+    var sci int;
+
+    &n WM_WAVE_LAST_URL.data &token_buf[0] &json_buf[0] JSON_BUF_CAP &yam_http_status call ya_http_get !<
+    &json_len n !<
+    n 0 <= if
+        "Yamufra: last wave station not fetched (http " print yam_http_status print_int ")\n" print
+        -1 return
+    end
+
+    &k "stationId" 0 json_len call _js_key !<
+    k 0 < if
+        "Yamufra: no stationId in the response\n" print
+        -1 return
+    end
+    &sok k call _js_quoted !<
+    sok lnot if
+        "Yamufra: stationId is not a string\n" print
+        -1 return
+    end
+    &sl js_span_len !<
+    sl 48 >= if
+        "Yamufra: stationId is too long\n" print
+        -1 return
+    end
+    &nd &station_buf[0] 0 &json_buf[js_span_start] sl call copy_bytes !<
+    &station_buf[nd] '\0' !<
+
+    &oi 0 !<
+    &si 0 !<
+    &nd &url_buf[0] oi WM_STATION_PREFIX.data WM_STATION_PREFIX.len call copy_bytes !<
+    &oi nd !<
+
+    while si sl < do
+        &sch station_buf[si] !<
+        &sci sch typecast int !<
+        sci 58 == if
+            &url_buf[oi] '%' !<
+            &oi oi 1 + !<
+            &url_buf[oi] '3' !<
+            &oi oi 1 + !<
+            &url_buf[oi] 'A' !<
+            &oi oi 1 + !<
+        else
+            &url_buf[oi] sch !<
+            &oi oi 1 + !<
+        end
+        &si si 1 + !<
+    end
+
+    &nd &url_buf[0] oi WM_TRACKS_SUFFIX.data WM_TRACKS_SUFFIX.len call copy_bytes !<
+    &oi nd !<
+    &url_buf[oi] '\0' !<
+
+    &n &url_buf[0] &token_buf[0] &json_buf[0] JSON_BUF_CAP &yam_http_status call ya_http_get !<
+    &json_len n !<
+    n 0 <= if
+        "Yamufra: wave queue not fetched (http " print yam_http_status print_int ")\n" print
+        -1 return
+    end
+
+    yam_http_status 400 >= if
+        "Yamufra: wave queue error (http " print yam_http_status print_int ")\n" print
+        -1 return
+    end
+
+    n return
+end
+
+// Likes feed end-to-end: uid -> listing -> details -> catalog.
+func int _yam_likes_flow[]
+    var uid int;
+    &uid call _yam_fetch_uid !<
+    uid 0 <= if
+        "Yamufra: failed to get the account id (http " print yam_http_status print_int ", stage " print yam_diag print_int ")\n" print
+        -1 return
+    end
+
+    var ln int;
+    &ln uid call _yam_fetch_likes !<
+    ln 0 <= if
+        "Yamufra: likes feed unavailable (http " print yam_http_status print_int ")\n" print
+        -1 return
+    end
+
+    var ids int;
+    &ids call _yam_collect_ids !<
+    ids 0 < if
+        "Yamufra: likes feed could not be parsed\n" print
+        -1 return
+    end
+
+    ids 0 == if
+        0 return
+    end
+
+    var dn int;
+    &dn call _yam_fetch_details !<
+    dn 0 <= if
+        "Yamufra: track details not fetched (http " print yam_http_status print_int ")\n" print
+        -1 return
+    end
+
+    var added int;
+    &added call _yam_populate !<
+    added 0 == if
+        "Yamufra: failed to extract tracks from the response\n" print
+    end
+
+    added return
+end

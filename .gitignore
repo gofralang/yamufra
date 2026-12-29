@@ -1,0 +1,7 @@
+yamufra-cache
+dist
+build
+.build
+YM_TOKEN.txt
+yamufra
+COMPILER_NOTES.md

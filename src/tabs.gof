@@ -1,0 +1,623 @@
+const TAB_W          = 96
+const TAB_H          = 30
+const TAB_Y          = 17
+const TAB_GAP        = 8
+const TAB_X_FIRST    = 680
+const TAB_LABEL_SIZE = 14
+const TAB_TXT_DX     = 16
+const TAB_TXT_DY     = 8
+
+const TAB_L_CHART = "Chart"
+const TAB_L_WAVE  = "Wave"
+const TAB_L_LIKES = "Likes"
+
+const ST_TAB_WAVE      = "Yandex Music · wave"
+const ST_TAB_NOAUTH    = "No authorization"
+const ST_TAB_FAIL      = "Load error"
+const ST_TAB_WAVE_ZERO = "Wave is empty for now"
+
+const MSG_AUTH_T     = "Authorization required"
+const MSG_AUTH_S     = "Put your OAuth token into YM_TOKEN.txt and restart Yamufra"
+const MSG_FAIL       = "Failed to load — check your connection"
+const MSG_WAVE_ZERO  = "Wave is empty for now"
+const MSG_LIKES_ZERO = "No likes yet"
+
+const WAVE_HINT     = "Wave"
+
+var active_tab int      = 0
+var tab_auth int        = 0
+var tab_state_chart int = -1
+var tab_state_wave int  = -1
+var tab_state_likes int = -1
+
+#define STASH_TITLE_CAP  12288
+#define STASH_ARTIST_CAP 8192
+#define STASH_ID_CAP     4096
+
+var stash_ct char[STASH_TITLE_CAP]
+var stash_ca char[STASH_ARTIST_CAP]
+var stash_ci char[STASH_ID_CAP]
+var stash_cr Track[TRACK_MAX]
+var stash_cn int = 0
+
+var stwt char[STASH_TITLE_CAP]
+var swa char[STASH_ARTIST_CAP]
+var swi char[STASH_ID_CAP]
+var swr Track[TRACK_MAX]
+var swn int = 0
+
+var stlt char[STASH_TITLE_CAP]
+var sla char[STASH_ARTIST_CAP]
+var sli char[STASH_ID_CAP]
+var slr Track[TRACK_MAX]
+var sln int = 0
+
+// Copy a NUL-terminated string into a pool at offset di; returns the new offset or -1.
+func int _tab_copy_str[CStr src, CStr dst, int di, int cap]
+    var ln int;
+    var res int = -1
+    &ln src call ya_cstr_len !<
+    di ln 2 + + cap < if
+        var nd int;
+        &nd dst di src ln call copy_bytes !<
+        &dst[nd] '\0' !<
+        &res nd 1 + !<
+    end
+    res return
+end
+
+// Snapshot the live catalog into the chart stash pools.
+func void _stash_write_chart[]
+    var cnt int;
+    &cnt catalog_count !<
+    catalog_count TRACK_MAX > if
+        &cnt TRACK_MAX !<
+    end
+
+    var i int      = 0
+    var ot int     = 0
+    var oa int     = 0
+    var oi int     = 0
+    var wstop bool = false
+    var bo int;
+    var ba int;
+    var bi int;
+    var no int;
+
+    while wstop lnot i cnt < && do
+        &bo ot !<
+        &ba oa !<
+        &bi oi !<
+
+        &stash_cr[i].title_data &stash_ct[bo] !<
+        &no catalog[i].title_data &stash_ct[0] bo STASH_TITLE_CAP call _tab_copy_str !<
+        no 0 >= if
+            &ot no !<
+        else
+            &wstop true !<
+        end
+
+        &stash_cr[i].artist_data &stash_ca[ba] !<
+        &no catalog[i].artist_data &stash_ca[0] oa STASH_ARTIST_CAP call _tab_copy_str !<
+        no 0 >= if
+            &oa no !<
+        else
+            &wstop true !<
+        end
+
+        &stash_cr[i].track_id &stash_ci[bi] !<
+        &no catalog[i].track_id &stash_ci[0] oi STASH_ID_CAP call _tab_copy_str !<
+        no 0 >= if
+            &oi no !<
+        else
+            &wstop true !<
+        end
+
+        &stash_cr[i].duration catalog[i].duration !<
+        &stash_cr[i].liked catalog[i].liked !<
+
+        &i i 1 + !<
+    end
+
+    &stash_cn i !<
+end
+
+// Snapshot the live catalog into the wave stash pools.
+func void _stash_write_wave[]
+    var cnt int;
+    &cnt catalog_count !<
+    catalog_count TRACK_MAX > if
+        &cnt TRACK_MAX !<
+    end
+
+    var i int      = 0
+    var ot int     = 0
+    var oa int     = 0
+    var oi int     = 0
+    var wstop bool = false
+    var bo int;
+    var ba int;
+    var bi int;
+    var no int;
+
+    while wstop lnot i cnt < && do
+        &bo ot !<
+        &ba oa !<
+        &bi oi !<
+
+        &swr[i].title_data &stwt[bo] !<
+        &no catalog[i].title_data &stwt[0] bo STASH_TITLE_CAP call _tab_copy_str !<
+        no 0 >= if
+            &ot no !<
+        else
+            &wstop true !<
+        end
+
+        &swr[i].artist_data &swa[ba] !<
+        &no catalog[i].artist_data &swa[0] oa STASH_ARTIST_CAP call _tab_copy_str !<
+        no 0 >= if
+            &oa no !<
+        else
+            &wstop true !<
+        end
+
+        &swr[i].track_id &swi[bi] !<
+        &no catalog[i].track_id &swi[0] oi STASH_ID_CAP call _tab_copy_str !<
+        no 0 >= if
+            &oi no !<
+        else
+            &wstop true !<
+        end
+
+        &swr[i].duration catalog[i].duration !<
+        &swr[i].liked catalog[i].liked !<
+
+        &i i 1 + !<
+    end
+
+    &swn i !<
+end
+
+// Snapshot the live catalog into the likes stash pools.
+func void _stash_write_likes[]
+    var cnt int;
+    &cnt catalog_count !<
+    catalog_count TRACK_MAX > if
+        &cnt TRACK_MAX !<
+    end
+
+    var i int      = 0
+    var ot int     = 0
+    var oa int     = 0
+    var oi int     = 0
+    var wstop bool = false
+    var bo int;
+    var ba int;
+    var bi int;
+    var no int;
+
+    while wstop lnot i cnt < && do
+        &bo ot !<
+        &ba oa !<
+        &bi oi !<
+
+        &slr[i].title_data &stlt[bo] !<
+        &no catalog[i].title_data &stlt[0] bo STASH_TITLE_CAP call _tab_copy_str !<
+        no 0 >= if
+            &ot no !<
+        else
+            &wstop true !<
+        end
+
+        &slr[i].artist_data &sla[ba] !<
+        &no catalog[i].artist_data &sla[0] oa STASH_ARTIST_CAP call _tab_copy_str !<
+        no 0 >= if
+            &oa no !<
+        else
+            &wstop true !<
+        end
+
+        &slr[i].track_id &sli[bi] !<
+        &no catalog[i].track_id &sli[0] oi STASH_ID_CAP call _tab_copy_str !<
+        no 0 >= if
+            &oi no !<
+        else
+            &wstop true !<
+        end
+
+        &slr[i].duration catalog[i].duration !<
+        &slr[i].liked catalog[i].liked !<
+
+        &i i 1 + !<
+    end
+
+    &sln i !<
+end
+
+// Point the catalog back at the chart stash records.
+func void _stash_restore_chart[]
+    &catalog_count stash_cn !<
+    var i int = 0
+    while i stash_cn < do
+        &catalog[i].title_data stash_cr[i].title_data !<
+        &catalog[i].artist_data stash_cr[i].artist_data !<
+        &catalog[i].track_id stash_cr[i].track_id !<
+        &catalog[i].duration stash_cr[i].duration !<
+        &catalog[i].liked stash_cr[i].liked !<
+        &i i 1 + !<
+    end
+end
+
+// Point the catalog back at the wave stash records.
+func void _stash_restore_wave[]
+    &catalog_count swn !<
+    var i int = 0
+    while i swn < do
+        &catalog[i].title_data swr[i].title_data !<
+        &catalog[i].artist_data swr[i].artist_data !<
+        &catalog[i].track_id swr[i].track_id !<
+        &catalog[i].duration swr[i].duration !<
+        &catalog[i].liked swr[i].liked !<
+        &i i 1 + !<
+    end
+end
+
+// Point the catalog back at the likes stash records.
+func void _stash_restore_likes[]
+    &catalog_count sln !<
+    var i int = 0
+    while i sln < do
+        &catalog[i].title_data slr[i].title_data !<
+        &catalog[i].artist_data slr[i].artist_data !<
+        &catalog[i].track_id slr[i].track_id !<
+        &catalog[i].duration slr[i].duration !<
+        &catalog[i].liked slr[i].liked !<
+        &i i 1 + !<
+    end
+end
+
+// First load of the chart source (anonymous); sets the tab state.
+func void _tab_load_chart[]
+    call tracks_reset
+    var cn int;
+    &cn call _yam_chart_flow !<
+    cn 0 > if
+        "Yamufra: chart loaded: " print cn print_int " tracks (30s previews)\n" print
+        &tab_state_chart 0 !<
+    else
+        "Yamufra: chart unavailable — list is empty\n" print
+        &tab_state_chart 3 !<
+    end
+end
+
+// First load of the wave source (requires a token); sets the tab state.
+func void _tab_load_wave[]
+    call tracks_reset
+    tab_auth 0 == if
+        "Yamufra: 'Wave' tab — no auth token\n" print
+        &tab_state_wave 2 !<
+    else
+        var wn int;
+        &wn call _yam_wave_fetch !<
+        wn 0 <= if
+            &tab_state_wave 3 !<
+        else
+            var wp int;
+            &wp 1 call _yam_populate_nested !<
+            wp 0 > if
+                "Yamufra: wave loaded: " print wp print_int " tracks\n" print
+                &tab_state_wave 0 !<
+            end
+            wp 0 == if
+                &tab_state_wave 4 !<
+            end
+            wp 0 < if
+                &tab_state_wave 3 !<
+            end
+        end
+    end
+end
+
+// First load of the likes feed (requires a token); sets the tab state.
+func void _tab_load_likes[]
+    call tracks_reset
+    tab_auth 0 == if
+        "Yamufra: 'Likes' tab — no auth token\n" print
+        &tab_state_likes 2 !<
+    else
+        var la int;
+        &la call _yam_likes_flow !<
+        la 0 > if
+            "Yamufra: likes loaded: " print la print_int " tracks\n" print
+            &tab_state_likes 0 !<
+        end
+        la 0 == if
+            &tab_state_likes 4 !<
+        end
+        la 0 < if
+            &tab_state_likes 3 !<
+        end
+    end
+end
+
+// Disarm audio and reset the selection before rebuilding the wave catalog.
+func void _wave_reset_play[]
+    call audio_disarm
+    &player.current -1 !<
+    &player.elapsed 0.0 !<
+    &player.playing false !<
+    &audio_last_tried -2 !<
+end
+
+// Fetch a fresh station batch (the rotor queue rotates between requests) and resume from its first track.
+pub func void wave_refill[]
+    tab_auth 0 == if
+        return
+    end
+
+    call _wave_reset_play
+
+    var wn int;
+    &wn call _yam_wave_fetch !<
+    wn 0 <= if
+
+        "Yamufra: wave — new batch fetch failed, continuing with the old one\n" print
+        catalog_count 0 > if
+            0 call player_select
+        end
+        return
+    end
+
+    var wp int;
+    &wp 1 call _yam_populate_nested !<
+    wp 0 > if
+        "Yamufra: wave — new batch: " print wp print_int " tracks\n" print
+        &tab_state_wave 0 !<
+        0 call player_select
+    else
+
+        "Yamufra: wave — new batch is empty\n" print
+        &tab_state_wave 4 !<
+    end
+end
+
+// Flip the wave: 1/-1 starts the next/previous track; at the queue end it refills.
+pub func void wave_flip[int dir]
+    catalog_count 0 <= if
+        call wave_refill
+        return
+    end
+
+    dir 1 == if
+        var cur int;
+        &cur player.current !<
+        cur 0 < if
+            0 call player_select
+        else
+            var last_idx int;
+            &last_idx catalog_count 1 - !<
+            cur last_idx >= if
+                call wave_refill
+            else
+                call player_next
+            end
+        end
+    else
+        var bcur int;
+        &bcur player.current !<
+        bcur 0 > if
+            call player_prev
+        end
+    end
+end
+
+// Wave page button: toggle play/pause; refill when the catalog is empty.
+pub func void wave_toggle_play[]
+    catalog_count 0 <= if
+        call wave_refill
+        return
+    end
+    call player_toggle
+    call audio_sync_player
+end
+
+// Header status line for the active tab and its state.
+func void _tab_restore_status[]
+    active_tab 0 == tab_state_chart 0 == && if
+        call _yam_set_chart_status
+    end
+    active_tab 1 == tab_state_wave 0 == && if
+        ST_TAB_WAVE call _yam_status_from_sv
+    end
+    active_tab 1 == tab_state_wave 4 == && if
+        ST_TAB_WAVE_ZERO call _yam_status_from_sv
+    end
+    active_tab 2 == tab_state_likes 0 == && if
+        call _yam_set_loaded_status
+    end
+    active_tab 2 == tab_state_likes 4 == && if
+        call _yam_set_zero_status
+    end
+    active_tab 1 == tab_state_wave 2 == && if
+        ST_TAB_NOAUTH call _yam_status_from_sv
+    end
+    active_tab 2 == tab_state_likes 2 == && if
+        ST_TAB_NOAUTH call _yam_status_from_sv
+    end
+    active_tab 1 == tab_state_wave 3 == && if
+        ST_TAB_FAIL call _yam_status_from_sv
+    end
+    active_tab 2 == tab_state_likes 3 == && if
+        ST_TAB_FAIL call _yam_status_from_sv
+    end
+end
+
+// Switch data tabs: stash the current source, restore/load the target, disarm audio.
+pub func void tabs_switch[int t]
+    t active_tab != if
+
+        active_tab 0 == if
+            call _stash_write_chart
+        end
+        active_tab 1 == if
+            call _stash_write_wave
+        end
+        active_tab 2 == if
+            call _stash_write_likes
+        end
+
+        &active_tab t !<
+
+        call audio_disarm
+        &player.current -1 !<
+        &player.elapsed 0.0 !<
+        &player.playing false !<
+        &audio_last_tried -2 !<
+
+        t 0 == if
+            tab_state_chart -1 == if
+                call _tab_load_chart
+            else
+                call _stash_restore_chart
+            end
+        end
+        t 1 == if
+            tab_state_wave -1 == if
+                call _tab_load_wave
+            else
+                call _stash_restore_wave
+            end
+        end
+        t 2 == if
+            tab_state_likes -1 == if
+                call _tab_load_likes
+            else
+                call _stash_restore_likes
+            end
+        end
+
+        active_tab 0 == if
+            &feed_is_chart 1 !<
+        else
+            &feed_is_chart 0 !<
+        end
+
+        call _tab_restore_status
+    end
+end
+
+// Read the OAuth token and load the initial chart tab.
+pub func void tabs_init[]
+    "Yamufra: checking authorization...\n" print
+
+    _yam_read_token if
+        &tab_auth 1 !<
+        "Yamufra: token found — wave and likes are available\n" print
+    else
+        &tab_auth 0 !<
+        "Yamufra: YM_TOKEN.txt not found — only the Chart tab is available\n" eprint
+    end
+
+    &active_tab 0 !<
+    &feed_is_chart 1 !<
+    call _tab_load_chart
+    call _tab_restore_status
+end
+
+// Tab index under the cursor, or -1.
+pub func int tabs_hit_test[int mx, int my]
+    var res int = -1
+    my TAB_Y >= my TAB_Y TAB_H + < && if
+        var bx int;
+        &bx TAB_X_FIRST !<
+        var i int = 0
+        while res 0 < i 3 < && do
+            mx bx >= mx bx TAB_W + < && if
+                &res i !<
+            end
+            &bx bx TAB_W TAB_GAP + + !<
+            &i i 1 + !<
+        end
+    end
+    res return
+end
+
+// Three tab buttons in the header; the active one uses the selection palette.
+pub func void draw_tabs[Color bg, Color sel, Color dim, Color acc]
+    var bx int;
+    &bx TAB_X_FIRST !<
+    var i int = 0
+    while i 3 < do
+        bx TAB_Y TAB_W TAB_H bg call DrawRectangle
+        active_tab i == if
+            bx TAB_Y TAB_W TAB_H sel call DrawRectangle
+        end
+
+        i 0 == if
+            TAB_L_CHART.data bx TAB_TXT_DX + TAB_Y TAB_TXT_DY + TAB_LABEL_SIZE dim call ui_text
+            active_tab 0 == if
+                TAB_L_CHART.data bx TAB_TXT_DX + TAB_Y TAB_TXT_DY + TAB_LABEL_SIZE acc call ui_text
+            end
+        end
+        i 1 == if
+            TAB_L_WAVE.data bx TAB_TXT_DX + TAB_Y TAB_TXT_DY + TAB_LABEL_SIZE dim call ui_text
+            active_tab 1 == if
+                TAB_L_WAVE.data bx TAB_TXT_DX + TAB_Y TAB_TXT_DY + TAB_LABEL_SIZE acc call ui_text
+            end
+        end
+        i 2 == if
+            TAB_L_LIKES.data bx TAB_TXT_DX + TAB_Y TAB_TXT_DY + TAB_LABEL_SIZE dim call ui_text
+            active_tab 2 == if
+                TAB_L_LIKES.data bx TAB_TXT_DX + TAB_Y TAB_TXT_DY + TAB_LABEL_SIZE acc call ui_text
+            end
+        end
+
+        &bx bx TAB_W TAB_GAP + + !<
+        &i i 1 + !<
+    end
+end
+
+// Empty-list placeholder chosen by the active tab state.
+pub func void draw_list_placeholder[Color tint]
+    var kind int = 0
+    tab_state_chart 2 == if
+        &kind 1 !<
+    end
+    tab_state_wave 2 == if
+        &kind 1 !<
+    end
+    tab_state_likes 2 == if
+        &kind 1 !<
+    end
+    tab_state_chart 3 == if
+        &kind 2 !<
+    end
+    tab_state_wave 3 == if
+        &kind 2 !<
+    end
+    tab_state_likes 3 == if
+        &kind 2 !<
+    end
+    tab_state_wave 4 == if
+        &kind 3 !<
+    end
+    tab_state_likes 4 == if
+        &kind 3 !<
+    end
+
+    kind 1 == if
+        MSG_AUTH_T.data 420 235 18 tint call ui_text
+        MSG_AUTH_S.data 300 275 14 tint call ui_text
+    end
+    kind 2 == if
+        MSG_FAIL.data 360 250 15 tint call ui_text
+    end
+    kind 3 == if
+        active_tab 1 == if
+            MSG_WAVE_ZERO.data 420 250 16 tint call ui_text
+        end
+        active_tab 2 == if
+            MSG_LIKES_ZERO.data 415 250 16 tint call ui_text
+        end
+    end
+end

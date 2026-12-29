@@ -1,0 +1,87 @@
+#include "std/types.gof"
+#include "std/io.gof"
+#include "bindings/raylib"
+
+extern pub func *void ya_font_load[CStr path]
+extern pub func void ya_font_unload[*void font]
+extern pub func void ya_draw_text[*void font, CStr text, f32 x, f32 y, f32 size, Color tint]
+
+const FONT_ARIAL       = "/System/Library/Fonts/Supplemental/Arial.ttf"
+const FONT_HELVETICA   = "/System/Library/Fonts/Helvetica.ttc"
+const FONT_VERDANA     = "/System/Library/Fonts/Supplemental/Verdana.ttf"
+const FONT_DEJAVU      = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
+const FONT_DEJAVU_ARCH = "/usr/share/fonts/TTF/DejaVuSans.ttf"
+const FONT_WINDOWS     = "C:/Windows/Fonts/arial.ttf"
+
+var ui_font *void
+
+// Load one font candidate into the opaque handle.
+func bool _ui_try_font[*string path]
+    var f *void;
+    &f path.data call ya_font_load !<
+
+    f typecast int 0 != if
+        &ui_font f !<
+        true return
+    end
+    false return
+end
+
+// Load the first available system TTF with Cyrillic coverage.
+func void ui_font_init[]
+    var found bool = false
+
+    found lnot if
+        FONT_ARIAL call _ui_try_font if
+            &found true !<
+        end
+    end
+
+    found lnot if
+        FONT_HELVETICA call _ui_try_font if
+            &found true !<
+        end
+    end
+
+    found lnot if
+        FONT_VERDANA call _ui_try_font if
+            &found true !<
+        end
+    end
+
+    found lnot if
+        FONT_DEJAVU call _ui_try_font if
+            &found true !<
+        end
+    end
+
+    found lnot if
+        FONT_DEJAVU_ARCH call _ui_try_font if
+            &found true !<
+        end
+    end
+
+    found lnot if
+        FONT_WINDOWS call _ui_try_font if
+            &found true !<
+        end
+    end
+
+    found lnot if
+        "WARNING: Yamufra: no Cyrillic-capable TTF font found, text may render incorrectly\n" eprint
+    end
+end
+
+// Draw text with the loaded TTF (pixel coordinates and size).
+func void ui_text[CStr text, int x, int y, int size_px, Color tint]
+    ui_font typecast int 0 != if
+        ui_font text x typecast f32 y typecast f32 size_px typecast f32 tint call ya_draw_text
+    end
+end
+
+// Unload the font handle.
+func void ui_font_shutdown[]
+    ui_font typecast int 0 != if
+        ui_font call ya_font_unload
+    end
+end

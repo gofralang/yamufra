@@ -1,0 +1,831 @@
+#include "std"
+#include "bindings/raylib"
+
+#include "./tracks.gof"
+#include "./player.gof"
+#include "./font.gof"
+#include "./yandex.gof"
+#include "./audio.gof"
+#include "./tabs.gof"
+
+const WINDOW_W   = 1000
+const WINDOW_H   = 640
+const WINDOW_FPS = 60
+
+const PAD = 16
+
+const HEADER_H = 64
+const LIST_TOP = 72
+
+const ROW_H        = 38
+const VISIBLE_ROWS = 12
+const NUM_X        = 24
+const TITLE_X      = 64
+const ARTIST_X     = 400
+const ROW_TIME_X   = 884
+const ROW_HEART_X  = 944
+const HEART_X      = 956
+
+const PLAYER_Y      = 544
+const PLAYER_H      = 96
+const BTN           = 36
+const BTN_Y         = 574
+const PREV_X        = 16
+const PLAY_X        = 62
+const NEXT_X        = 108
+const INFO_X        = 246
+const INFO_TITLE_Y  = 560
+const INFO_ARTIST_Y = 584
+const CURTIME_X     = 168
+const BAR_X         = 224
+const BAR_W         = 688
+const BAR_Y         = 618
+const BAR_H         = 6
+const TOT_X         = 924
+const PH_X          = 956
+const PH_Y          = 564
+
+const SB        = 28
+const SB_Y      = 578
+const SPEAK_X   = 154
+const SPEAK_W   = 28
+const SPEED_X   = 190
+const SPEED_W   = 44
+
+const VOL_PANEL_X   = 136
+const VOL_PANEL_Y   = 390
+const VOL_PANEL_W   = 64
+const VOL_PANEL_H   = 180
+const VOL_TRACK_X   = 165
+const VOL_TRACK_Y   = 406
+const VOL_TRACK_H   = 148
+const VOL_TRACK_BOT = 554
+const VOL_KNOB_X    = 158
+const VOL_KNOB_W    = 20
+const VOL_KNOB_H    = 8
+
+const SPEED_N       = 7
+const SPEED_ROW_H   = 26
+const SPEED_PANEL_X = 164
+const SPEED_PANEL_Y = 372
+const SPEED_PANEL_W = 96
+const SPEED_PANEL_H = 198
+
+const SPD_025 = "0.25x"
+const SPD_050 = "0.5x"
+const SPD_075 = "0.75x"
+const SPD_100 = "1x"
+const SPD_125 = "1.25x"
+const SPD_150 = "1.5x"
+const SPD_200 = "2x"
+
+const WAVE_CX       = 500
+const WAVE_CY       = 308
+const WAVE_R        = 90
+const WAVE_HOLE_R   = 14
+const WAVE_BTN_R    = 34
+const WAVE_BTN_CY   = 456
+const WAVE_BTN_X    = 466
+const WAVE_BTN_Y    = 422
+const WAVE_BTN_S    = 68
+
+const APP_NAME   = "Yamufra"
+const PICK_HINT  = "Pick a track"
+const GLYPH_PREV = "<<"
+const GLYPH_NEXT = ">>"
+
+var col_bg Color          = Color{r = 18, g = 18, b = 21, a = -1}
+var col_panel Color       = Color{r = 27, g = 27, b = 31, a = -1}
+var col_btn Color         = Color{r = 40, g = 40, b = 46, a = -1}
+var col_row_hover Color   = Color{r = 38, g = 38, b = 44, a = -1}
+var col_row_sel Color     = Color{r = 46, g = 42, b = 16, a = -1}
+var col_text Color        = Color{r = -20, g = -20, b = -20, a = -1}
+var col_dim Color         = Color{r = -126, g = -126, b = -118, a = -1}
+var col_accent Color      = Color{r = -3, g = -7, b = 0, a = -1}
+var col_heart_on Color    = Color{r = -30, g = 40, b = 58, a = -1}
+var col_heart_off Color   = Color{r = 75, g = 75, b = 82, a = -1}
+var col_progress_bg Color = Color{r = 60, g = 60, b = 66, a = -1}
+var col_knob Color        = Color{r = -12, g = -12, b = -12, a = -1}
+
+var quit_flag int  = 0
+var scroll_off int = 0
+
+var vol_popup bool = false
+var speed_popup bool = false
+var vol_pct int = 100
+var speed_idx int = 3
+
+// Write M:SS (position under an hour) into out, NUL-terminated.
+func void fmt_time[int total_seconds, CStr out]
+    var m int;
+    var s int;
+    &m total_seconds 60 / !<
+    &s total_seconds 60 % !<
+
+    var i int;
+    m 10 >= if
+        &out[0] m 10 / '0' + !<
+        &out[1] m 10 % '0' + !<
+        &i 2 !<
+    else
+        &out[0] m '0' + !<
+        &i 1 !<
+    end
+
+    &out[i] ':' !<
+    &i i 1 + !<
+
+    &out[i] s 10 / '0' + !<
+    &i i 1 + !<
+    &out[i] s 10 % '0' + !<
+    &i i 1 + !<
+
+    &out[i] '\0' !<
+end
+
+// Playback rate of a speed preset index (0.25..2).
+func float _speed_rate[int idx]
+    var res float = 1.0
+    idx 0 == if
+        &res 0.25 !<
+    end
+    idx 1 == if
+        &res 0.5 !<
+    end
+    idx 2 == if
+        &res 0.75 !<
+    end
+    idx 4 == if
+        &res 1.25 !<
+    end
+    idx 5 == if
+        &res 1.5 !<
+    end
+    idx 6 == if
+        &res 2.0 !<
+    end
+    res return
+end
+
+// Draw the label of a speed preset.
+func void draw_speed_label[int idx, int x, int y, int size, Color c]
+    idx 0 == if
+        SPD_025.data x y size c call ui_text
+    end
+    idx 1 == if
+        SPD_050.data x y size c call ui_text
+    end
+    idx 2 == if
+        SPD_075.data x y size c call ui_text
+    end
+    idx 3 == if
+        SPD_100.data x y size c call ui_text
+    end
+    idx 4 == if
+        SPD_125.data x y size c call ui_text
+    end
+    idx 5 == if
+        SPD_150.data x y size c call ui_text
+    end
+    idx 6 == if
+        SPD_200.data x y size c call ui_text
+    end
+end
+
+// Pixel-art heart on a 7x6 grid scaled by s.
+func void draw_heart[int x, int y, int s, Color c]
+    var sx1 int;
+    var sx2 int;
+    var sx3 int;
+    var sx4 int;
+    var sx5 int;
+    var sx7 int;
+
+    var sy1 int;
+    var sy2 int;
+    var sy3 int;
+    var sy4 int;
+    var sy5 int;
+
+    &sx1 s !<
+    &sx2 s 2 * !<
+    &sx3 s 3 * !<
+    &sx4 s 4 * !<
+    &sx5 s 5 * !<
+    &sx7 s 7 * !<
+
+    &sy1 s !<
+    &sy2 s 2 * !<
+    &sy3 s 3 * !<
+    &sy4 s 4 * !<
+    &sy5 s 5 * !<
+
+    x sx1 + y sx2 s c call DrawRectangle
+    x sx4 + y sx2 s c call DrawRectangle
+
+    x y sy1 + sx7 s c call DrawRectangle
+    x y sy2 + sx7 s c call DrawRectangle
+
+    x sx1 + y sy3 + sx5 s c call DrawRectangle
+    x sx2 + y sy4 + sx3 s c call DrawRectangle
+
+    x sx3 + y sy5 + s s c call DrawRectangle
+end
+
+// Point-in-rect hit test.
+func bool _in_rect[int mx, int my, int x, int y, int w, int h]
+    mx x >= my y >= mx x w + < my y h + < && && && if
+        true return
+    end
+    false return
+end
+
+// Catalog row index under mouse y, or -1 outside the list.
+func int _row_at_y[int my]
+    var v int = -1
+    var bottom int;
+    var tv int;
+    var idx int;
+
+    &bottom LIST_TOP VISIBLE_ROWS ROW_H * + !<
+
+    my LIST_TOP >= my bottom < && if
+        &tv my LIST_TOP - !<
+        &tv tv ROW_H / !<
+        &idx tv scroll_off + !<
+        idx catalog_count < if
+            &v idx !<
+        end
+    end
+
+    v return
+end
+
+func void draw_header[]
+    0 0 WINDOW_W HEADER_H col_panel call DrawRectangle
+
+    PAD HEADER_H 2 / 10 - 20 20 col_accent call DrawRectangle
+    APP_NAME.data 46 20 22 col_text call ui_text
+    feed_status.data 150 28 13 col_dim call ui_text
+    col_btn col_row_sel col_dim col_accent call draw_tabs
+end
+
+// One list row: background, number, title, artist, duration, heart.
+func void _draw_track_row[int idx, int y, int my]
+    var tbuf char[8];
+    var lk bool;
+
+    player.current idx == if
+        0 y WINDOW_W ROW_H col_row_sel call DrawRectangle
+        0 y 4 ROW_H col_accent call DrawRectangle
+    else
+        my y >= my y ROW_H + < && if
+            0 y WINDOW_W ROW_H col_row_hover call DrawRectangle
+        end
+    end
+
+    idx 1 + call int_to_cstr
+    NUM_X y 12 + 14 col_dim call ui_text
+
+    player.current idx == if
+        catalog[idx].title_data TITLE_X y 11 + 16 col_accent call ui_text
+    else
+        catalog[idx].title_data TITLE_X y 11 + 16 col_text call ui_text
+    end
+
+    catalog[idx].artist_data ARTIST_X y 12 + 14 col_dim call ui_text
+
+    catalog[idx].duration &tbuf call fmt_time
+    &tbuf ROW_TIME_X y 12 + 14 col_dim call ui_text
+
+    &lk catalog[idx].liked !<
+    lk if
+        HEART_X y 13 + 2 col_heart_on call draw_heart
+    else
+        HEART_X y 13 + 2 col_heart_off call draw_heart
+    end
+end
+
+// Wave page: vinyl circle plus play/pause button; status line only when nothing can play.
+func void draw_wave_page[]
+
+    WAVE_CX WAVE_CY WAVE_R col_btn call ya_draw_circle
+    player.playing if
+        WAVE_CX WAVE_CY WAVE_R col_accent call ya_draw_circle_lines
+    else
+        WAVE_CX WAVE_CY WAVE_R col_dim call ya_draw_circle_lines
+    end
+    WAVE_CX WAVE_CY WAVE_HOLE_R col_bg call ya_draw_circle
+
+    WAVE_CX WAVE_BTN_CY WAVE_BTN_R col_btn call ya_draw_circle
+    player.playing if
+
+        WAVE_CX 10 - WAVE_BTN_CY 12 - 8 24 col_text call DrawRectangle
+        WAVE_CX 2 + WAVE_BTN_CY 12 - 8 24 col_text call DrawRectangle
+    else
+
+        WAVE_CX 8 - WAVE_BTN_CY 14 - WAVE_CX 8 + WAVE_BTN_CY col_text call DrawLine
+        WAVE_CX 8 + WAVE_BTN_CY WAVE_CX 8 - WAVE_BTN_CY 14 + col_text call DrawLine
+    end
+
+    catalog_count 0 == if
+        var kind int = 0
+        tab_state_wave 2 == if
+            &kind 1 !<
+        end
+        tab_state_wave 3 == if
+            &kind 2 !<
+        end
+        tab_state_wave 4 == if
+            &kind 3 !<
+        end
+        kind 1 == if
+            MSG_AUTH_T.data 420 505 14 col_dim call ui_text
+        end
+        kind 2 == if
+            MSG_FAIL.data 330 505 14 col_dim call ui_text
+        end
+        kind 3 == if
+            MSG_WAVE_ZERO.data 420 505 14 col_dim call ui_text
+        end
+    end
+end
+
+// Drop-down volume slider: panel, vertical track, knob positioned by vol_pct.
+func void draw_volume_popup[]
+    VOL_PANEL_X VOL_PANEL_Y VOL_PANEL_W VOL_PANEL_H col_panel call DrawRectangle
+    VOL_TRACK_X VOL_TRACK_Y 6 VOL_TRACK_H col_progress_bg call DrawRectangle
+
+    var ky int;
+    &ky VOL_TRACK_BOT vol_pct VOL_TRACK_H * 100 / - VOL_KNOB_H 2 / - !<
+    VOL_KNOB_X ky VOL_KNOB_W VOL_KNOB_H col_text call DrawRectangle
+end
+
+// Drop-down speed presets list; the current one is highlighted.
+func void draw_speed_popup[]
+    SPEED_PANEL_X SPEED_PANEL_Y SPEED_PANEL_W SPEED_PANEL_H col_panel call DrawRectangle
+
+    var i int = 0
+    while i SPEED_N < do
+        var ry int;
+        &ry SPEED_PANEL_Y 8 + i SPEED_ROW_H * + !<
+
+        speed_idx i == if
+            SPEED_PANEL_X 4 + ry SPEED_PANEL_W 8 - SPEED_ROW_H 4 - col_row_sel call DrawRectangle
+            i SPEED_PANEL_X 14 + ry 4 + 12 col_accent call draw_speed_label
+        else
+            i SPEED_PANEL_X 14 + ry 4 + 12 col_text call draw_speed_label
+        end
+
+        &i i 1 + !<
+    end
+end
+
+// Visible window of the catalog list, auto-following the selected track.
+func void draw_track_list[]
+    var mx int;
+    var my int;
+    var r int = 0;
+    var idx int;
+    var y int;
+    var max_off int;
+    var pc int;
+
+    &mx call GetMouseX !<
+    &my call GetMouseY !<
+
+    player.current 0 >= if
+        &pc player.current !<
+
+        pc scroll_off VISIBLE_ROWS + >= if
+            &scroll_off pc VISIBLE_ROWS - 1 + !<
+        end
+
+        pc scroll_off < if
+            &scroll_off pc !<
+        end
+    end
+
+    &max_off catalog_count VISIBLE_ROWS - !<
+    max_off 0 > if
+        scroll_off max_off > if
+            &scroll_off max_off !<
+        end
+    else
+        &scroll_off 0 !<
+    end
+
+    scroll_off 0 < if
+        &scroll_off 0 !<
+    end
+
+    catalog_count 0 == if
+        col_dim call draw_list_placeholder
+    end
+
+    while r VISIBLE_ROWS < do
+        &idx r scroll_off + !<
+
+        idx catalog_count < if
+
+            &y r ROW_H * LIST_TOP + !<
+            idx y my call _draw_track_row
+        end
+
+        &r r 1 + !<
+    end
+end
+
+func void draw_player_bar[]
+    0 PLAYER_Y WINDOW_W PLAYER_H col_panel call DrawRectangle
+
+    PREV_X BTN_Y BTN BTN col_btn call DrawRectangle
+    GLYPH_PREV.data PREV_X 9 + BTN_Y 9 + 16 col_text call ui_text
+
+    PLAY_X BTN_Y BTN BTN col_btn call DrawRectangle
+    player.playing if
+
+        PLAY_X 10 + BTN_Y 8 + 6 20 col_text call DrawRectangle
+        PLAY_X 20 + BTN_Y 8 + 6 20 col_text call DrawRectangle
+    else
+
+        PLAY_X 12 + BTN_Y 8 + PLAY_X 24 + BTN_Y 18 + col_text call DrawLine
+        PLAY_X 24 + BTN_Y 18 + PLAY_X 12 + BTN_Y 28 + col_text call DrawLine
+    end
+
+    NEXT_X BTN_Y BTN BTN col_btn call DrawRectangle
+    GLYPH_NEXT.data NEXT_X 9 + BTN_Y 9 + 16 col_text call ui_text
+
+    SPEAK_X SB_Y SPEAK_W SB col_btn call DrawRectangle
+    SPEAK_X 6 + SB_Y 10 + 5 8 col_text call DrawRectangle
+    SPEAK_X 11 + SB_Y 10 + SPEAK_X 16 + SB_Y 5 + col_text call DrawLine
+    SPEAK_X 11 + SB_Y 18 + SPEAK_X 16 + SB_Y 23 + col_text call DrawLine
+    vol_pct 0 == if
+        SPEAK_X 18 + SB_Y 7 + SPEAK_X 24 + SB_Y 21 + col_dim call DrawLine
+    else
+        SPEAK_X 19 + SB_Y 8 + SPEAK_X 19 + SB_Y 20 + col_text call DrawLine
+    end
+
+    SPEED_X SB_Y SPEED_W SB col_btn call DrawRectangle
+    speed_idx SPEED_X 7 + SB_Y 8 + 10 col_text call draw_speed_label
+
+    player.current 0 >= if
+        var pcur int;
+        &pcur player.current !<
+
+        player.playing if
+            catalog[pcur].title_data INFO_X INFO_TITLE_Y 16 col_accent call ui_text
+        else
+            catalog[pcur].title_data INFO_X INFO_TITLE_Y 16 col_text call ui_text
+        end
+        catalog[pcur].artist_data INFO_X INFO_ARTIST_Y 13 col_dim call ui_text
+
+        var plk bool;
+        &plk catalog[pcur].liked !<
+        plk if
+            PH_X PH_Y 2 col_heart_on call draw_heart
+        else
+            PH_X PH_Y 2 col_heart_off call draw_heart
+        end
+    else
+        active_tab 1 == if
+            WAVE_HINT.data INFO_X INFO_TITLE_Y 16 col_dim call ui_text
+        else
+            PICK_HINT.data INFO_X INFO_TITLE_Y 16 col_dim call ui_text
+        end
+    end
+
+    BAR_X BAR_Y BAR_W BAR_H col_progress_bg call DrawRectangle
+
+    var dur int;
+    &dur call player_duration !<
+
+    var pos_show float;
+    var dur_show float;
+
+    audio_armed_idx 0 >= audio_armed_idx player.current == && if
+        &pos_show call audio_position_sec !<
+        &dur_show call audio_length_sec !<
+    else
+        &pos_show player.elapsed !<
+        &dur_show dur typecast float !<
+    end
+
+    dur_show 0.0 > if
+        var ratio float;
+        &ratio pos_show dur_show / !<
+        ratio 1.0 > if
+            &ratio 1.0 !<
+        end
+        ratio 0.0 < if
+            &ratio 0.0 !<
+        end
+
+        var bwf float;
+        &bwf BAR_W typecast float !<
+        var fw int;
+        &fw ratio bwf * typecast int !<
+
+        fw 0 > if
+            BAR_X BAR_Y fw BAR_H col_accent call DrawRectangle
+        end
+
+        BAR_X fw + 3 - BAR_Y 4 - 8 BAR_H 8 + col_knob call DrawRectangle
+    end
+
+    var cb1 char[8];
+    var cb2 char[8];
+    var ci1 int;
+    var ci2 int;
+
+    &ci1 pos_show typecast int !<
+    ci1 &cb1 call fmt_time
+    &ci2 dur_show typecast int !<
+    ci2 &cb2 call fmt_time
+
+    &cb1 CURTIME_X BAR_Y 5 - 13 col_dim call ui_text
+    &cb2 TOT_X BAR_Y 5 - 13 col_dim call ui_text
+
+    vol_popup if
+        call draw_volume_popup
+    end
+    speed_popup if
+        call draw_speed_popup
+    end
+end
+
+// Click dispatch: popups first, then list rows and player bar zones.
+func void handle_click[int mx, int my]
+
+    mx my SPEAK_X SB_Y SPEAK_W SB call _in_rect if
+        &vol_popup vol_popup lnot !<
+        &speed_popup false !<
+        return
+    end
+
+    mx my SPEED_X SB_Y SPEED_W SB call _in_rect if
+        &speed_popup speed_popup lnot !<
+        &vol_popup false !<
+        return
+    end
+
+    vol_popup if
+        mx my VOL_PANEL_X VOL_PANEL_Y VOL_PANEL_W VOL_PANEL_H call _in_rect lnot if
+            &vol_popup false !<
+        end
+        return
+    end
+
+    speed_popup if
+        var row int;
+        &row -1 !<
+        var i int = 0
+        while i SPEED_N < do
+            mx my SPEED_PANEL_X 8 + SPEED_PANEL_Y 8 + i SPEED_ROW_H * + SPEED_PANEL_W 16 - SPEED_ROW_H 4 - call _in_rect if
+                &row i !<
+            end
+            &i i 1 + !<
+        end
+        row 0 >= if
+            &speed_idx row !<
+            var sr float;
+            &sr row call _speed_rate !<
+            sr call audio_set_rate
+        end
+        &speed_popup false !<
+        return
+    end
+
+    active_tab 1 == if
+
+        mx my WAVE_BTN_X WAVE_BTN_Y WAVE_BTN_S WAVE_BTN_S call _in_rect if
+            call wave_toggle_play
+        end
+    else
+
+        var tidx int;
+        &tidx my call _row_at_y !<
+        tidx 0 >= if
+            mx ROW_HEART_X >= if
+                tidx call tracks_toggle_like
+            else
+                tidx call player_select
+            end
+        end
+    end
+
+    my PLAYER_Y >= if
+        mx my PREV_X BTN_Y BTN BTN call _in_rect if
+            active_tab 1 == if
+                -1 call wave_flip
+            else
+                call player_prev
+            end
+        end
+
+        mx my PLAY_X BTN_Y BTN BTN call _in_rect if
+            call player_toggle
+            call audio_sync_player
+        end
+
+        mx my NEXT_X BTN_Y BTN BTN call _in_rect if
+            active_tab 1 == if
+                1 call wave_flip
+            else
+                call player_next
+            end
+        end
+
+        mx my BAR_X BAR_Y 6 - BAR_W BAR_H 12 + call _in_rect if
+            var rx float;
+            &rx mx BAR_X - typecast float BAR_W typecast float / !<
+            rx 1.0 > if
+                &rx 1.0 !<
+            end
+            rx 0.0 < if
+                &rx 0.0 !<
+            end
+            rx call player_seek
+            rx call audio_seek_from_ratio
+        end
+
+        mx my PH_X 8 - PH_Y 8 - 30 28 call _in_rect if
+            player.current 0 >= if
+                var pcur int;
+                &pcur player.current !<
+                var plk bool;
+                &plk catalog[pcur].liked !<
+                &catalog[pcur].liked plk lnot !<
+            end
+        end
+    end
+end
+
+// Keyboard and mouse: keys, wheel, volume dragging, clicks.
+func void handle_input[]
+    var mx int;
+    &mx call GetMouseX !<
+    var my int;
+    &my call GetMouseY !<
+
+    Key.SPACE call IsKeyPressed if
+        call player_toggle
+        call audio_sync_player
+    end
+    Key.UP call IsKeyPressed if
+        active_tab 1 == if
+            -1 call wave_flip
+        else
+            call player_prev
+        end
+    end
+    Key.DOWN call IsKeyPressed if
+        active_tab 1 == if
+            1 call wave_flip
+        else
+            call player_next
+        end
+    end
+    Key.ESCAPE call IsKeyPressed if
+        &quit_flag 1 !<
+    end
+
+    var wv f32;
+    &wv call GetMouseWheelMove !<
+    var wf float;
+    &wf wv typecast float !<
+
+    wf 0.0 > if
+        active_tab 1 == if
+            -1 call wave_flip
+        else
+            &scroll_off scroll_off 3 - !<
+        end
+    end
+    wf 0.0 < if
+        active_tab 1 == if
+            1 call wave_flip
+        else
+            &scroll_off scroll_off 3 + !<
+        end
+    end
+
+    vol_popup if
+        0 call IsMouseButtonDown if
+            var dmx int;
+            &dmx call GetMouseX !<
+            var dmy int;
+            &dmy call GetMouseY !<
+            dmx VOL_PANEL_X >= dmx VOL_PANEL_X VOL_PANEL_W + < && if
+                dmy VOL_PANEL_Y >= dmy VOL_PANEL_Y VOL_PANEL_H + < && if
+
+                    var vp int;
+                    &vp VOL_TRACK_BOT dmy - 100 * VOL_TRACK_H / !<
+                    vp 100 > if
+                        &vp 100 !<
+                    end
+                    vp 0 < if
+                        &vp 0 !<
+                    end
+                    &vol_pct vp !<
+                    var vf float;
+                    &vf vp typecast float 100.0 / !<
+                    vf call audio_set_volume
+                end
+            end
+        end
+    end
+
+    0 call IsMouseButtonPressed if
+        var tab_i int;
+        &tab_i mx my call tabs_hit_test !<
+        tab_i 0 >= if
+            tab_i call tabs_switch
+            &vol_popup false !<
+            &speed_popup false !<
+        else
+            mx my call handle_click
+        end
+    end
+end
+
+pub func int main[]
+    WINDOW_W WINDOW_H APP_NAME.data call InitWindow
+    WINDOW_FPS call SetTargetFPS
+
+    call ui_font_init
+
+    var audio_ok bool;
+    &audio_ok call audio_startup !<
+    audio_ok lnot if
+        "Yamufra: audio will be visual-only\n" print
+    end
+
+    call tabs_init
+
+    while quit_flag 0 == call WindowShouldClose lnot && do
+        var dtf f32;
+        &dtf call GetFrameTime !<
+        var dt float;
+        &dt dtf typecast float !<
+
+        call handle_input
+
+        audio_drives_current lnot if
+            dt call player_update
+        end
+
+        call audio_tick
+        audio_done_flag 1 == if
+            &audio_done_flag 0 !<
+
+            var finished_idx int;
+            &finished_idx audio_armed_idx !<
+            call audio_disarm
+
+            finished_idx player.current == if
+
+                var wave_end bool;
+                &wave_end false !<
+                active_tab 1 == if
+                    var last_idx int;
+                    &last_idx catalog_count 1 - !<
+                    finished_idx last_idx == if
+                        &wave_end true !<
+                    end
+                end
+                wave_end if
+                    call wave_refill
+                else
+                    call player_next
+                    &audio_last_tried player.current !<
+                    player.current call audio_prepare_for
+                end
+            end
+        end
+
+        player.current audio_last_tried != if
+            player.current 0 >= if
+                &audio_last_tried player.current !<
+                call audio_disarm
+                player.current call audio_prepare_for
+            end
+        end
+
+        col_bg call ClearBackground
+        call BeginDrawing
+        call draw_header
+        active_tab 1 == if
+            call draw_wave_page
+        else
+            call draw_track_list
+        end
+        call draw_player_bar
+        call EndDrawing
+    end
+
+    call ui_font_shutdown
+    call audio_shutdown
+    call CloseWindow
+    0 return
+end

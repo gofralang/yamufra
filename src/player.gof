@@ -1,0 +1,104 @@
+#include "./tracks.gof"
+
+struct PlayerState
+    current int
+    playing bool
+    elapsed float
+end
+
+var player PlayerState = PlayerState{current = -1, playing = false, elapsed = 0.0}
+
+func int player_duration[]
+    player.current 0 < if
+        0 return
+    end
+    var cur int;
+    &cur player.current !<
+    catalog[cur].duration return
+end
+
+// Select a catalog track and mark playback running.
+func void player_select[int idx]
+    &player.current idx !<
+    &player.elapsed 0.0 !<
+    &player.playing true !<
+end
+
+// Toggle play/pause; with nothing selected, start track 0.
+func void player_toggle[]
+    player.current 0 >= if
+
+        &player.playing player.playing lnot !<
+    else
+
+        catalog_count 0 > if
+            0 call player_select
+        end
+    end
+end
+
+// Step the selection by delta with wrap-around inside the catalog.
+func void _player_step[int delta]
+    var cur int;
+    &cur player.current !<
+
+    catalog_count 0 > if
+        var target int;
+        cur 0 >= if
+            &target cur delta + !<
+        else
+
+            delta 0 < if
+                &target catalog_count 1 - !<
+            else
+                &target 0 !<
+            end
+        end
+
+        target catalog_count >= if
+            &target target catalog_count - !<
+        end
+        target 0 < if
+            &target target catalog_count + !<
+        end
+
+        target call player_select
+    end
+end
+
+func void player_next[]
+    1 call _player_step
+end
+
+func void player_prev[]
+    -1 call _player_step
+end
+
+// Advance the visual position while audio does not drive the track; auto-next at the end.
+func void player_update[float dt]
+    player.playing if
+        player.current 0 >= if
+            &player.elapsed player.elapsed dt + !<
+
+            var dur int;
+            &dur call player_duration !<
+            dur 0 > if
+                player.elapsed typecast int dur >= if
+                    &player.elapsed 0.0 !<
+                    call player_next
+                end
+            end
+        end
+    end
+end
+
+// Seek to a [0..1] fraction of the current track duration.
+func void player_seek[float ratio]
+    player.current 0 >= if
+        var dur int;
+        &dur call player_duration !<
+        dur 0 > if
+            &player.elapsed dur typecast float ratio * !<
+        end
+    end
+end

@@ -1,0 +1,293 @@
+#include "std/types.gof"
+#include "std/io.gof"
+
+#include "./tracks.gof"
+#include "./player.gof"
+#include "./yandex.gof"
+
+extern pub func bool ya_audio_init[]
+extern pub func void ya_audio_close[]
+extern pub func int ya_music_load[CStr path]
+extern pub func void ya_music_unload[]
+extern pub func void ya_music_update[]
+extern pub func void ya_music_play[]
+extern pub func void ya_music_pause[]
+extern pub func void ya_music_resume[]
+extern pub func void ya_music_stop[]
+extern pub func f32 ya_music_pos[]
+extern pub func f32 ya_music_len[]
+extern pub func bool ya_music_is_playing[]
+extern pub func void ya_music_seek[f32 sec]
+extern pub func void ya_set_volume[float vol]
+extern pub func float ya_get_volume[]
+extern pub func void ya_set_rate[float rate]
+extern pub func float ya_get_rate[]
+extern pub func int ya_http_download_to_file[CStr url, CStr out_path]
+extern pub func bool ya_file_exists[CStr path]
+extern pub func bool ya_cache_path_for_track[CStr track_id, int preview, CStr out, int cap]
+extern pub func int ya_yam_build_legacy_link[CStr host, CStr path, CStr ts, CStr s, CStr out, int cap]
+extern pub func int ya_cstr_len[CStr s]
+extern pub func int ya_xml_field[CStr xml, int xml_len, CStr tag, CStr dst, int cap]
+extern pub func void ya_draw_circle[int cx, int cy, int radius, Color color]
+extern pub func void ya_draw_circle_lines[int cx, int cy, int radius, Color color]
+
+#define YA_URL_CAP 2048
+
+var audio_armed_idx int  = -1
+var audio_last_tried int = -2
+var audio_done_flag int  = 0
+
+var dlreq_buf char[512]
+var dlink_buf char[YA_URL_CAP]
+var resolved_buf char[YA_URL_CAP]
+var cache_path_buf char[600]
+
+var xml_host_b char[128]
+var xml_path_b char[2048]
+var xml_ts_b char[32]
+var xml_s_b char[128]
+
+const DL_INFO_PREFIX = "https://api.music.yandex.net/tracks/"
+const DL_INFO_SUFFIX = "/download-info"
+
+const XL_TAG_HOST = "host"
+const XL_TAG_PATH = "path"
+const XL_TAG_TS   = "ts"
+const XL_TAG_S    = "s"
+
+func float audio_position_sec[]
+    var pf f32;
+    &pf call ya_music_pos !<
+    var wf float;
+    &wf pf typecast float !<
+    wf return
+end
+
+func float audio_length_sec[]
+    var lf f32;
+    &lf call ya_music_len !<
+    var wf float;
+    &wf lf typecast float !<
+    wf return
+end
+
+// True when the armed stream is the currently selected track.
+func bool audio_drives_current[]
+    audio_armed_idx 0 >= if
+        audio_armed_idx player.current == if
+            true return
+        end
+    end
+    false return
+end
+
+// Init the audio device; false means silent mode.
+pub func bool audio_startup[]
+    var ok bool;
+    &ok call ya_audio_init !<
+    ok lnot if
+        "Yamufra: audio device unavailable — silent mode\n" print
+    end
+    ok return
+end
+
+pub func void audio_shutdown[]
+    call ya_audio_close
+end
+
+// Stop and unload the music slot; silence until the next prepare.
+func void audio_disarm[]
+    audio_armed_idx 0 >= if
+        call ya_music_stop
+        call ya_music_unload
+    end
+    &audio_armed_idx -1 !<
+    &audio_done_flag 0 !<
+end
+
+// Resume/pause the stream to match player.playing.
+func void audio_sync_player[]
+    audio_armed_idx 0 >= if
+        player.playing if
+            call ya_music_resume
+        else
+            call ya_music_pause
+        end
+    end
+end
+
+// Set volume [0..1]; the shim remembers it across track loads.
+pub func void audio_set_volume[float vol]
+    vol call ya_set_volume
+end
+
+// Set playback rate [0.25..2]; the shim remembers it across track loads.
+pub func void audio_set_rate[float rate]
+    rate call ya_set_rate
+end
+
+// Seek the real stream by a [0..1] fraction and mirror elapsed.
+func void audio_seek_from_ratio[float r]
+    audio_drives_current if
+        var ln float;
+        &ln call audio_length_sec !<
+        ln 0.0 > if
+            var ps float;
+            &ps r ln * !<
+            var sf f32;
+            &sf ps typecast f32 !<
+            sf call ya_music_seek
+            &player.elapsed ps !<
+        end
+    end
+end
+
+// Per-frame tick: detect the natural end of the current track.
+func void audio_tick[]
+    audio_armed_idx 0 >= if
+        call ya_music_update
+
+        var pf float;
+        &pf call audio_position_sec !<
+        var lf float;
+        &lf call audio_length_sec !<
+        lf 0.0 > if
+            var th float;
+            &th lf 0.15 - !<
+            pf th >= if
+                ya_music_is_playing lnot if
+
+                    player.playing if
+                        &audio_done_flag 1 !<
+                    end
+                end
+            end
+        end
+    end
+end
+
+// Blocking: download-info -> signed link -> cache file -> load and play.
+func void audio_prepare_for[int idx]
+    &audio_done_flag 0 !<
+
+    catalog[idx].track_id feed_is_chart &cache_path_buf[0] 600 call ya_cache_path_for_track lnot if
+        "Yamufra: no sound for this track (empty id)\n" print
+        return
+    end
+
+    &cache_path_buf[0] call ya_file_exists lnot if
+        var di int;
+        var nd int;
+        var tlen int;
+
+        &tlen catalog[idx].track_id call ya_cstr_len !<
+
+        &di 0 !<
+        &nd &dlreq_buf[0] di DL_INFO_PREFIX.data DL_INFO_PREFIX.len call copy_bytes !<
+        &di nd !<
+        &nd &dlreq_buf[0] di catalog[idx].track_id tlen call copy_bytes !<
+        &di nd !<
+        &nd &dlreq_buf[0] di DL_INFO_SUFFIX.data DL_INFO_SUFFIX.len call copy_bytes !<
+        &di nd !<
+        &dlreq_buf[di] '\0' !<
+
+        var n int;
+        var k int;
+        var sok bool;
+
+        &n &dlreq_buf[0] &token_buf[0] &json_buf[0] JSON_BUF_CAP &yam_http_status call ya_http_get !<
+        &json_len n !<
+        n 0 <= if
+            "Yamufra: download-info not fetched (http " print yam_http_status print_int ")\n" print
+            return
+        end
+
+        &k "downloadInfoUrl" 0 json_len call _js_key !<
+        k 0 < if
+            "Yamufra: no downloadInfoUrl in the response\n" print
+            return
+        end
+        &sok k call _js_quoted !<
+        sok lnot if
+            "Yamufra: downloadInfoUrl is not a string\n" print
+            return
+        end
+
+        var dsl int;
+        var dll int;
+        &dsl js_span_start !<
+        &dll js_span_len !<
+
+        dll YA_URL_CAP 1 - < if
+            &dlink_buf[0] 0 &json_buf[dsl] dll call copy_bytes drop
+            &dlink_buf[dll] '\0' !<
+        else
+            "Yamufra: downloadInfoUrl is too long\n" print
+            return
+        end
+
+        var n2 int;
+
+        &n2 &dlink_buf[0] 0 typecast CStr &json_buf[0] JSON_BUF_CAP &yam_http_status call ya_http_get !<
+        &json_len n2 !<
+        n2 0 <= if
+            "Yamufra: download descriptor not fetched (http " print yam_http_status print_int ")\n" print
+            return
+        end
+
+        var fx int;
+
+        &fx &json_buf[0] json_len XL_TAG_HOST.data &xml_host_b[0] 128 call ya_xml_field !<
+        fx 0 < if
+            "Yamufra: descriptor has no host\n" print
+            return
+        end
+
+        &fx &json_buf[0] json_len XL_TAG_PATH.data &xml_path_b[0] 2048 call ya_xml_field !<
+        fx 0 < if
+            "Yamufra: descriptor has no path\n" print
+            return
+        end
+
+        &fx &json_buf[0] json_len XL_TAG_TS.data &xml_ts_b[0] 32 call ya_xml_field !<
+        fx 0 < if
+            "Yamufra: descriptor has no ts\n" print
+            return
+        end
+
+        &fx &json_buf[0] json_len XL_TAG_S.data &xml_s_b[0] 128 call ya_xml_field !<
+        fx 0 < if
+            "Yamufra: descriptor has no s\n" print
+            return
+        end
+
+        var rc int;
+
+        &rc &xml_host_b[0] &xml_path_b[0] &xml_ts_b[0] &xml_s_b[0] &resolved_buf[0] YA_URL_CAP call ya_yam_build_legacy_link !<
+        rc 0 <= if
+            "Yamufra: failed to build the direct link\n" print
+            return
+        end
+
+        var bytes int;
+
+        &bytes &resolved_buf[0] &cache_path_buf[0] call ya_http_download_to_file !<
+        bytes 0 <= if
+            "Yamufra: track download failed (" print bytes print_int ")\n" print
+            return
+        end
+
+        "Yamufra: audio downloaded: " print bytes print_int " bytes\n" print
+    end
+
+    var mrc int;
+
+    &mrc &cache_path_buf[0] call ya_music_load !<
+    mrc 0 != if
+        "Yamufra: failed to open the audio stream\n" print
+        return
+    end
+
+    call ya_music_play
+    &audio_armed_idx idx !<
+end
