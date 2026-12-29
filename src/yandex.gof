@@ -1,6 +1,8 @@
 #include "std/types.gof"
 #include "std/io.gof"
 #include "std/fs.gof"
+#include "std/string.gof"
+#include "http/common.gof"
 
 #include "./tracks.gof"
 #include "std/json.gof"
@@ -70,6 +72,7 @@ end
 #define YM_TOKEN_CAP    320
 #define YM_FORMS_CAP    5120
 #define YM_TITLE_POOL   32768
+#define YM_URL_BUF_CAP  256
 
 const YM_INFO_URL     = "https://login.yandex.ru/info?format=json"
 const YM_LIKES_PREFIX = "https://api.music.yandex.net/users/"
@@ -93,7 +96,7 @@ const ST_FEED_ZERO    = "Yandex Music · no likes yet"
 const ST_CHART_PREFIX = "Yandex Music · chart"
 
 var forms_buf char[YM_FORMS_CAP]
-var url_buf char[256]
+var url_buf char[YM_URL_BUF_CAP]
 var token_buf char[YM_TOKEN_CAP]
 var token_len int = 0
 var artist_pool char[YM_ARTIST_POOL]
@@ -104,38 +107,38 @@ var title_pool char[YM_TITLE_POOL]
 var title_pool_used int = 0
 var yam_http_status int = 0
 var yam_diag int        = 0
-var feed_is_chart int   = 0
+pub var feed_is_chart int   = 0
 var station_buf char[64]
 
 var feed_status_buf char[96]
 var feed_status string
 
-func void _feed_finish[int di]
+pub func void _feed_finish[int di]
     &feed_status_buf[di] '\0' !<
     &feed_status.data &feed_status_buf[0] !<
     &feed_status.len di !<
 end
 
-func void _yam_status_from_sv[*string sv]
+pub func void _yam_status_from_sv[*string sv]
     var nd int;
     &nd &feed_status_buf[0] 0 sv.data sv.len call copy_bytes !<
     nd call _feed_finish
 end
 
-func void _yam_set_zero_status[]
+pub func void _yam_set_zero_status[]
     ST_FEED_ZERO call _yam_status_from_sv
 end
 
-func void _yam_set_loaded_status[]
+pub func void _yam_set_loaded_status[]
     ST_FEED_PREFIX call _yam_status_from_sv
 end
 
-func void _yam_set_chart_status[]
+pub func void _yam_set_chart_status[]
     ST_CHART_PREFIX call _yam_status_from_sv
 end
 
 // Read the OAuth token from YM_TOKEN.txt in the working directory.
-func bool _yam_read_token[]
+pub func bool _yam_read_token[]
     var n int;
     var ch char;
     var ci int;
@@ -181,7 +184,7 @@ func bool _yam_read_token[]
 end
 
 // Resolve the account id via login.yandex.ru/info.
-func int _yam_fetch_uid[]
+pub func int _yam_fetch_uid[]
     var n int;
     var k int;
     var u int;
@@ -210,7 +213,7 @@ func int _yam_fetch_uid[]
     u return
 end
 
-func int _yam_build_likes_url[int uid]
+pub func int _yam_build_likes_url[int uid]
     var di int;
     var nd int;
 
@@ -230,7 +233,7 @@ func int _yam_build_likes_url[int uid]
     di return
 end
 
-func int _yam_put_long[CStr dst, int di, int v]
+pub func int _yam_put_long[CStr dst, int di, int v]
     var rev char[24];
     var cnt int = 0;
     var idx int;
@@ -268,7 +271,7 @@ func int _yam_put_long[CStr dst, int di, int v]
 end
 
 // Fetch the likes feed listing (lightweight ids).
-func int _yam_fetch_likes[int uid]
+pub func int _yam_fetch_likes[int uid]
     var ulen int;
     var n int;
 
@@ -281,7 +284,7 @@ func int _yam_fetch_likes[int uid]
 end
 
 // Collect track ids from the likes listing JSON.
-func int _yam_collect_ids[]
+pub func int _yam_collect_ids[]
     var r int;
     var lib int;
     var tr int;
@@ -421,7 +424,7 @@ func int _yam_collect_ids[]
 end
 
 // Batch-fetch track details via POST /tracks (form-urlencoded).
-func int _yam_fetch_details[]
+pub func int _yam_fetch_details[]
     var n int;
 
     &n YM_TRACKS_URL.data &token_buf[0] &forms_buf[0] &json_buf[0] JSON_BUF_CAP &yam_http_status call ya_http_post_form !<
@@ -431,7 +434,7 @@ func int _yam_fetch_details[]
 end
 
 // Parse the details response into the catalog (skips null titles).
-func int _yam_populate[]
+pub func int _yam_populate[]
     call tracks_reset
     &artist_pool_used 0 !<
     &title_pool_used 0 !<
@@ -652,7 +655,7 @@ func int _yam_populate[]
 end
 
 // Parse nested track arrays (chart/wave) with inline metadata; wave_mode 1 = wave sequence.
-func int _yam_populate_nested[int wave_mode]
+pub func int _yam_populate_nested[int wave_mode]
     call tracks_reset
     &artist_pool_used 0 !<
     &title_pool_used 0 !<
@@ -909,7 +912,7 @@ func int _yam_populate_nested[int wave_mode]
 end
 
 // Anonymous chart: fetch and populate; returns the track count or a negative code.
-func int _yam_chart_flow[]
+pub func int _yam_chart_flow[]
 
     var n int;
     &n YM_CHART_URL.data YM_EMPTY_TOKEN.data &json_buf[0] JSON_BUF_CAP &yam_http_status call ya_http_get !<
@@ -930,16 +933,15 @@ func int _yam_chart_flow[]
 end
 
 // Last wave station -> its track queue JSON; body size or a negative code.
-func int _yam_wave_fetch[]
+pub func int _yam_wave_fetch[]
     var n int;
     var k int;
     var sok bool;
     var sl int;
     var nd int;
     var oi int;
-    var si int;
-    var sch char;
-    var sci int;
+    var cap_rem int;
+    var enc_rc int;
 
     &n WM_WAVE_LAST_URL.data &token_buf[0] &json_buf[0] JSON_BUF_CAP &yam_http_status call ya_http_get !<
     &json_len n !<
@@ -967,26 +969,18 @@ func int _yam_wave_fetch[]
     &station_buf[nd] '\0' !<
 
     &oi 0 !<
-    &si 0 !<
     &nd &url_buf[0] oi WM_STATION_PREFIX.data WM_STATION_PREFIX.len call copy_bytes !<
     &oi nd !<
 
-    while si sl < do
-        &sch station_buf[si] !<
-        &sci sch typecast int !<
-        sci 58 == if
-            &url_buf[oi] '%' !<
-            &oi oi 1 + !<
-            &url_buf[oi] '3' !<
-            &oi oi 1 + !<
-            &url_buf[oi] 'A' !<
-            &oi oi 1 + !<
-        else
-            &url_buf[oi] sch !<
-            &oi oi 1 + !<
-        end
-        &si si 1 + !<
+    // Encode the station id in place (':' etc. -> %XX); the margin of 16
+    // covers the "/tracks" suffix plus the terminator.
+    &cap_rem YM_URL_BUF_CAP oi 16 - - !<
+    &enc_rc &station_buf[0] sl &url_buf[oi] cap_rem call url_percent_encode !<
+    enc_rc 0 < if
+        "Yamufra: station id does not fit the url buffer\n" print
+        -1 return
     end
+    &oi oi enc_rc + !<
 
     &nd &url_buf[0] oi WM_TRACKS_SUFFIX.data WM_TRACKS_SUFFIX.len call copy_bytes !<
     &oi nd !<
@@ -1008,7 +1002,7 @@ func int _yam_wave_fetch[]
 end
 
 // Likes feed end-to-end: uid -> listing -> details -> catalog.
-func int _yam_likes_flow[]
+pub func int _yam_likes_flow[]
     var uid int;
     &uid call _yam_fetch_uid !<
     uid 0 <= if

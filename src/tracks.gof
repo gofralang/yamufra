@@ -14,12 +14,12 @@ var catalog Track[TRACK_MAX]
 var catalog_count int = 0
 
 // Reset the catalog counter.
-func void tracks_reset[]
+pub func void tracks_reset[]
     &catalog_count 0 !<
 end
 
 // Flip the local liked flag of a catalog row.
-func void tracks_toggle_like[int idx]
+pub func void tracks_toggle_like[int idx]
     var cur bool;
     &cur catalog[idx].liked !<
     &catalog[idx].liked cur lnot !<

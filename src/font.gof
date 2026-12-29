@@ -40,14 +40,14 @@ pub func void ui_font_init[]
 end
 
 // Draw text with the loaded TTF (pixel coordinates and size).
-func void ui_text[CStr text, int x, int y, int size_px, Color tint]
+pub func void ui_text[CStr text, int x, int y, int size_px, Color tint]
     ui_font typecast int 0 != if
         ui_font text x typecast f32 y typecast f32 size_px typecast f32 tint call ya_draw_text
     end
 end
 
 // Unload the font handle.
-func void ui_font_shutdown[]
+pub func void ui_font_shutdown[]
     ui_font typecast int 0 != if
         ui_font call ya_font_unload
     end

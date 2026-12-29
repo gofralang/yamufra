@@ -1,3 +1,13 @@
+#include "std/types.gof"
+#include "std/string.gof"
+#include "std/io.gof"
+
+#include "tracks.gof"
+#include "yandex.gof"
+#include "player.gof"
+#include "audio.gof"
+#include "font.gof"
+
 const TAB_W          = 96
 const TAB_H          = 30
 const TAB_Y          = 17
@@ -24,11 +34,11 @@ const MSG_LIKES_ZERO = "No likes yet"
 
 const WAVE_HINT = "Wave"
 
-var active_tab int      = 0
-var tab_auth int        = 0
-var tab_state_chart int = -1
-var tab_state_wave int  = -1
-var tab_state_likes int = -1
+pub var active_tab int      = 0
+pub var tab_auth int        = 0
+pub var tab_state_chart int = -1
+pub var tab_state_wave int  = -1
+pub var tab_state_likes int = -1
 
 #define STASH_TITLE_CAP  12288
 #define STASH_ARTIST_CAP 8192
@@ -67,7 +77,7 @@ func int _tab_copy_str[CStr src, CStr dst, int di, int cap]
 end
 
 // Snapshot the live catalog into the chart stash pools.
-func void _stash_write_chart[]
+pub func void _stash_write_chart[]
     var cnt int;
     &cnt catalog_count !<
     catalog_count TRACK_MAX > if
@@ -123,7 +133,7 @@ func void _stash_write_chart[]
 end
 
 // Snapshot the live catalog into the wave stash pools.
-func void _stash_write_wave[]
+pub func void _stash_write_wave[]
     var cnt int;
     &cnt catalog_count !<
     catalog_count TRACK_MAX > if
@@ -179,7 +189,7 @@ func void _stash_write_wave[]
 end
 
 // Snapshot the live catalog into the likes stash pools.
-func void _stash_write_likes[]
+pub func void _stash_write_likes[]
     var cnt int;
     &cnt catalog_count !<
     catalog_count TRACK_MAX > if
@@ -235,7 +245,7 @@ func void _stash_write_likes[]
 end
 
 // Point the catalog back at the chart stash records.
-func void _stash_restore_chart[]
+pub func void _stash_restore_chart[]
     &catalog_count stash_cn !<
     var i int = 0
     while i stash_cn < do
@@ -249,7 +259,7 @@ func void _stash_restore_chart[]
 end
 
 // Point the catalog back at the wave stash records.
-func void _stash_restore_wave[]
+pub func void _stash_restore_wave[]
     &catalog_count swn !<
     var i int = 0
     while i swn < do
@@ -263,7 +273,7 @@ func void _stash_restore_wave[]
 end
 
 // Point the catalog back at the likes stash records.
-func void _stash_restore_likes[]
+pub func void _stash_restore_likes[]
     &catalog_count sln !<
     var i int = 0
     while i sln < do
@@ -277,7 +287,7 @@ func void _stash_restore_likes[]
 end
 
 // First load of the chart source (anonymous); sets the tab state.
-func void _tab_load_chart[]
+pub func void _tab_load_chart[]
     call tracks_reset
     var cn int;
     &cn call _yam_chart_flow !<
@@ -291,7 +301,7 @@ func void _tab_load_chart[]
 end
 
 // First load of the wave source (requires a token); sets the tab state.
-func void _tab_load_wave[]
+pub func void _tab_load_wave[]
     call tracks_reset
     tab_auth 0 == if
         "Yamufra: 'Wave' tab — no auth token\n" print
@@ -319,7 +329,7 @@ func void _tab_load_wave[]
 end
 
 // First load of the likes feed (requires a token); sets the tab state.
-func void _tab_load_likes[]
+pub func void _tab_load_likes[]
     call tracks_reset
     tab_auth 0 == if
         "Yamufra: 'Likes' tab — no auth token\n" print

@@ -4,13 +4,6 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
-#ifdef __APPLE__
-    #include <CommonCrypto/CommonDigest.h>
-#else
-    #error "api_shim: no MD5 implementation for this platform (OpenSSL/CommonCrypto required)"
-#endif
-
-#define YA_YAM_SALT "XGRlBW9FXlekgbPrRHuSiA"
 
 #define YA_CLIENT_HEADER "X-Yandex-Music-Client: YandexMusicAndroid/24023621"
 #define YA_LANG_HEADER   "Accept-Language: ru"
@@ -171,34 +164,4 @@ long long ya_http_download_to_file(const char *url, const char *out_path)
     struct stat st;
     if (stat(out_path, &st) != 0) return -4;
     return (int)st.st_size;
-}
-
-// Build the signed get-mp3 URL: md5(salt + path[1:] + s); link length or negative code.
-long long ya_yam_build_legacy_link(const char *host, const char *path, const char *ts,
-                             const char *s, char *out, int cap)
-{
-    if (host == NULL || path == NULL || ts == NULL || s == NULL || out == NULL || cap <= 1)
-        return -1;
-
-    const char *path_body = path[0] == '/' ? path + 1 : path;
-
-    char seed[2300];
-    int n = snprintf(seed, sizeof(seed), YA_YAM_SALT "%s%s", path_body, s);
-    if (n <= 0 || (size_t)n >= sizeof(seed)) return -2;
-
-    unsigned char digest[CC_MD5_DIGEST_LENGTH];
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-    CC_MD5((const unsigned char *)seed, (CC_LONG)n, digest);
-#pragma clang diagnostic pop
-
-    char sign_hex[33];
-    for (int i = 0; i < CC_MD5_DIGEST_LENGTH; i++)
-        snprintf(sign_hex + i * 2, 3, "%02x", digest[i]);
-
-    int written = snprintf(out, (size_t)cap, "https://%s/get-mp3/%s/%s%s", host, sign_hex, ts, path);
-    if (written <= 0 || (size_t)written >= (size_t)cap) return -3;
-    return written;
 }
