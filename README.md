@@ -35,6 +35,7 @@ the `gofra` compiler in `PATH`.
 ./yamufra      # run from the project directory
 ```
 
-Optional: drop a Yandex OAuth token into `YM_TOKEN.txt` (in the
-directory you launch from) to unlock **Wave** and **Likes**. Without a
-token only the anonymous **Chart** is available.
+Optional: put your Yandex OAuth token into
+`~/Library/Application Support/Yamufra/YM_TOKEN` (the app creates that
+directory itself; `chmod 600` recommended) to unlock **Wave** and **Likes**.
+Without a token only the anonymous **Chart** is available.

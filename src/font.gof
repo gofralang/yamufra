@@ -2,9 +2,15 @@
 #include "std/io.gof"
 #include "bindings/raylib"
 
-extern pub func *void ya_font_load[CStr path]
-extern pub func void ya_font_unload[*void font]
-extern pub func void ya_draw_text[*void font, CStr text, f32 x, f32 y, f32 size, Color tint]
+// Minimal C trampolines (see font_shim.c): dump LoadFontEx's Font bytes
+// into a caller-owned buffer, and draw text through them. Validity checks
+// and unloading happen here through the raylib bindings (aggregates over
+// 16 bytes travel as invisible references). Text drawing stays in C for
+// now: the backend lacks AAPCS HFA marshalling for {f32,f32}-style
+// aggregate arguments (extern-hfa-by-value-not-supported), so the binding
+// DrawTextEx(Vector2) would misplace every argument after the struct.
+extern pub func int ya_load_font_ex_shim[CStr path, CStr font_out]
+extern pub func void ya_draw_font_text[CStr font_bytes, CStr text, int x, int y, int size_px, Color tint]
 
 const FONT_ARIAL       = "/System/Library/Fonts/Supplemental/Arial.ttf"
 const FONT_HELVETICA   = "/System/Library/Fonts/Helvetica.ttc"
@@ -13,18 +19,31 @@ const FONT_DEJAVU      = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
 const FONT_DEJAVU_ARCH = "/usr/share/fonts/TTF/DejaVuSans.ttf"
 const FONT_WINDOWS     = "C:/Windows/Fonts/arial.ttf"
 
-var ui_font *void
+var ui_font Font
+var ui_font_ready bool = false
 
-// Load one font candidate into the opaque handle.
+// Load one font candidate into the Font mirror, validate it through the
+// IsFontValid binding, and release partial loads via UnloadFont.
 func bool _ui_try_font[*string path]
-    var f *void;
-    &f path.data call ya_font_load !<
-
-    f typecast int 0 != if
-        &ui_font f !<
-        true return
+    var n int;
+    &n path.data &ui_font typecast CStr call ya_load_font_ex_shim !<
+    n 0 <= if
+        false return
     end
-    false return
+
+    var bs int;
+    &bs ui_font.baseSize typecast int !<
+    "Yamufra: font loaded: baseSize=" print bs print_int "\n" print
+
+    var valid bool;
+    &valid ui_font call IsFontValid !<
+    valid lnot if
+        ui_font call UnloadFont
+        false return
+    end
+
+    &ui_font_ready true !<
+    true return
 end
 
 // Load the first available system TTF with Cyrillic coverage.
@@ -39,16 +58,18 @@ pub func void ui_font_init[]
     "WARNING: Yamufra: no Cyrillic-capable TTF font found, text may render incorrectly\n" eprint
 end
 
-// Draw text with the loaded TTF (pixel coordinates and size).
+// Draw text with the loaded TTF through the C trampoline (scalar-only
+// signature; see the extern comment above).
 pub func void ui_text[CStr text, int x, int y, int size_px, Color tint]
-    ui_font typecast int 0 != if
-        ui_font text x typecast f32 y typecast f32 size_px typecast f32 tint call ya_draw_text
+    ui_font_ready if
+        &ui_font typecast CStr text x y size_px tint call ya_draw_font_text
     end
 end
 
-// Unload the font handle.
+// Unload the font stored in the mirror.
 pub func void ui_font_shutdown[]
-    ui_font typecast int 0 != if
-        ui_font call ya_font_unload
+    ui_font_ready if
+        ui_font call UnloadFont
+        &ui_font_ready false !<
     end
 end

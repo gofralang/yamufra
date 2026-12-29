@@ -5,6 +5,7 @@
 #include "http/common.gof"
 
 #include "./tracks.gof"
+#include "./paths.gof"
 #include "std/json.gof"
 
 extern pub func int ya_http_get[CStr url, CStr oauth_token, CStr out, int cap, *int status_out]
@@ -17,13 +18,13 @@ var json_len int      = 0
 var js_span_start int = 0
 var js_span_len int   = 0
 
-func int _js_advance[int p]
+pub func int _js_advance[int p]
     var r int;
     &r &json_buf[0] json_len p call json_advance_delims !<
     r return
 end
 
-func int _js_key[*string key, int lo, int hi]
+pub func int _js_key[*string key, int lo, int hi]
     var r int;
     &r &json_buf[0] json_len key.data key.len lo hi call json_find_key !<
     r return
@@ -95,20 +96,20 @@ const ST_FEED_PREFIX  = "Yandex Music · likes"
 const ST_FEED_ZERO    = "Yandex Music · no likes yet"
 const ST_CHART_PREFIX = "Yandex Music · chart"
 
-var forms_buf char[YM_FORMS_CAP]
-var url_buf char[YM_URL_BUF_CAP]
-var token_buf char[YM_TOKEN_CAP]
-var token_len int = 0
-var artist_pool char[YM_ARTIST_POOL]
-var artist_pool_used int = 0
-var id_pool char[8192]
-var id_pool_used int = 0
-var title_pool char[YM_TITLE_POOL]
-var title_pool_used int = 0
-var yam_http_status int = 0
-var yam_diag int        = 0
+pub var forms_buf char[YM_FORMS_CAP]
+pub var url_buf char[YM_URL_BUF_CAP]
+pub var token_buf char[YM_TOKEN_CAP]
+pub var token_len int = 0
+pub var artist_pool char[YM_ARTIST_POOL]
+pub var artist_pool_used int = 0
+pub var id_pool char[8192]
+pub var id_pool_used int = 0
+pub var title_pool char[YM_TITLE_POOL]
+pub var title_pool_used int = 0
+pub var yam_http_status int = 0
+pub var yam_diag int        = 0
 pub var feed_is_chart int   = 0
-var station_buf char[64]
+pub var station_buf char[64]
 
 var feed_status_buf char[96]
 var feed_status string
@@ -137,7 +138,33 @@ pub func void _yam_set_chart_status[]
     ST_CHART_PREFIX call _yam_status_from_sv
 end
 
-// Read the OAuth token from YM_TOKEN.txt in the working directory.
+// Read a whole file given as a raw C path into token_buf; bytes or -1.
+// (Dynamic paths cannot travel as *string values — aggregates of 9..16 bytes
+// are not passable yet — so this goes through the CStr io primitives.)
+pub func int _read_token_file[CStr path]
+    var fd int;
+    &fd path O_RDONLY 0 call open_fd_cstr !<
+    fd 0 < if
+        -1 return
+    end
+
+    var total int    = 0;
+    var reading bool = true;
+    while reading do
+        var chunk int;
+        &chunk fd &token_buf[total] YM_TOKEN_CAP 1 - total - call read_fd_cstr !<
+        chunk 0 <= if
+            &reading false !<
+        else
+            &total total chunk + !<
+        end
+    end
+
+    fd call close_fd drop
+    total return
+end
+
+// Read the OAuth token from YM_TOKEN in the working directory.
 pub func bool _yam_read_token[]
     var n int;
     var ch char;
@@ -145,10 +172,8 @@ pub func bool _yam_read_token[]
     var ti int;
     var stop bool = false;
 
-    &n "YM_TOKEN.txt" &token_buf[0] YM_TOKEN_CAP 1 - call read_file_into !<
-    n 0 <= if
-        &n "yamufra/YM_TOKEN.txt" &token_buf[0] YM_TOKEN_CAP 1 - call read_file_into !<
-    end
+    // Single canonical location (macOS: ~/Library/Application Support/Yamufra).
+    &n &cfg_token_buf[0] call _read_token_file !<
 
     n 0 <= if
         false return

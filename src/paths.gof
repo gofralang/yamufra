@@ -1,0 +1,148 @@
+// Data-location resolution at startup.
+//
+// macOS (the current target): the cache lives under
+// ~/Library/Caches/Yamufra and the ONLY token location is
+// ~/Library/Application Support/Yamufra/YM_TOKEN - absolute paths,
+// fully independent of the working directory (terminal runs, .app launches
+// alike); no env overrides, no CWD fallback.
+//
+// Other platforms (TODO linux/windows): add sibling _resolve_* helpers with
+// the native locations (XDG_*, %APPDATA%) and branch on them in paths_init.
+// Until then this module resolves macOS locations only.
+
+#include "std/fs.gof"
+#include "std/io.gof"
+#include "std/string.gof"
+
+extern pub func *void getenv[CStr name]
+
+#define DIR_CAP 256
+
+const HOME_ENV       = "HOME"
+const TOKEN_NAME     = "YM_TOKEN"
+const FALLBACK_CACHE = "yamufra-cache" // CWD-relative, when HOME is unusable
+const DIR_MODE       = 493 // 0755
+
+const LIB_CACHE_TAIL = "/Library/Caches/Yamufra"
+const APPSUP_TAIL    = "/Library/Application Support/Yamufra"
+
+var cache_dir_buf char[DIR_CAP]
+var cache_dir_len int = 0
+
+var cfg_token_buf char[DIR_CAP]
+var cfg_token_len int = 0
+
+// Scratch for the ancestor-walk mkdir in _mk_dir_tree.
+var mk_scratch_buf char[DIR_CAP]
+
+// Create path together with any missing ancestors (one level at a time);
+// EEXIST at every step counts as success. Warns on real failures.
+func bool _mk_dir_tree[CStr path]
+    // Global scratch keeps frame slots minimal (house pattern); callers
+    // always hand in paths shorter than DIR_CAP.
+    var n int = 0;
+    var i int = 0;
+    var plen int;
+    var ch char;
+    var ci int;
+    var rc int;
+    var rest int;
+    var bad bool = false;
+
+    &plen path call cstr_len !<
+
+    while i plen < do
+        &ch path[i] !<
+        &ci ch typecast int !<
+
+        // Append every character, separators included.
+        &mk_scratch_buf[n] ch !<
+        &n n 1 + !<
+
+        // A separator before the final byte opens an ancestor prefix.
+        ci 47 == if
+            &rest plen i 1 - - !<
+            rest 0 > if
+                &mk_scratch_buf[n] '\0' !<
+                &rc &mk_scratch_buf[0] DIR_MODE call mkdir_cstr !<
+                rc 0 != rc -17 != && if
+                    "Yamufra: warning: cannot create data dir\n" print
+                    &bad true !<
+                end
+            end
+        end
+
+        &i i 1 + !<
+    end
+
+    // The full path itself.
+    &mk_scratch_buf[n] '\0' !<
+    &rc &mk_scratch_buf[0] DIR_MODE call mkdir_cstr !<
+    rc 0 != rc -17 != && if
+        "Yamufra: warning: cannot create data dir\n" print
+        &bad true !<
+    end
+
+    bad if
+        false return
+    end
+    true return
+end
+
+// Resolve the macOS library locations; falls back to CWD-relative defaults
+// when HOME is missing or the paths would not fit.
+func void _resolve_data_dirs[]
+    var home *void;
+    var hl int;
+    var tot int;
+    var nd int;
+
+    // Defaults: plain working-directory names (graceful degradation).
+    &nd &cache_dir_buf[0] 0 FALLBACK_CACHE.data FALLBACK_CACHE.len call copy_bytes !<
+    &cache_dir_buf[nd] '\0' !<
+    &cache_dir_len nd !<
+    &nd &cfg_token_buf[0] 0 TOKEN_NAME.data TOKEN_NAME.len call copy_bytes !<
+    &cfg_token_buf[nd] '\0' !<
+    &cfg_token_len nd !<
+
+    &home HOME_ENV.data call getenv !<
+    home typecast int 0 == if
+        return
+    end
+    &hl home typecast CStr call cstr_len !<
+
+    // cache_dir = home + /Library/Caches/Yamufra
+    &tot hl LIB_CACHE_TAIL.len + !<
+    DIR_CAP tot < if
+        "Yamufra: warning: home path too long for cache dir\n" print
+        return
+    end
+    &nd &cache_dir_buf[0] 0 home typecast CStr hl call copy_bytes !<
+    &nd &cache_dir_buf[0] nd LIB_CACHE_TAIL.data LIB_CACHE_TAIL.len call copy_bytes !<
+    &cache_dir_buf[nd] '\0' !<
+    &cache_dir_len nd !<
+    &cache_dir_buf[0] call _mk_dir_tree drop
+
+    // cfg_token = home + /Library/Application Support/Yamufra/YM_TOKEN
+    &tot hl APPSUP_TAIL.len + !<
+    &tot tot 1 + !<
+    &tot tot TOKEN_NAME.len + !<
+    DIR_CAP tot < if
+        "Yamufra: warning: home path too long for config dir\n" print
+        return
+    end
+    &nd &cfg_token_buf[0] 0 home typecast CStr hl call copy_bytes !<
+    &nd &cfg_token_buf[0] nd APPSUP_TAIL.data APPSUP_TAIL.len call copy_bytes !<
+    &cfg_token_buf[0] call _mk_dir_tree drop
+    &cfg_token_buf[nd] '/' !<
+    &nd nd 1 + !<
+    &nd &cfg_token_buf[0] nd TOKEN_NAME.data TOKEN_NAME.len call copy_bytes !<
+    &cfg_token_buf[nd] '\0' !<
+    &cfg_token_len nd !<
+end
+
+// Resolve every data location once at startup. Future platforms: branch on
+// the OS here and call their sibling resolvers.
+pub func void paths_init[]
+    _resolve_data_dirs
+end

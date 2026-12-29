@@ -59,16 +59,18 @@ const XL_TAG_PATH = "path"
 const XL_TAG_TS   = "ts"
 const XL_TAG_S    = "s"
 
-const CACHE_DIR     = "yamufra-cache"
-const CACHE_PREFIX  = "yamufra-cache/"
+// The cache DIRECTORY itself is resolved by paths_init (absolute under
+// ~/Library on macOS, CWD-relative elsewhere); only file-name suffixes
+// live here. DIR_MODE comes from paths.gof.
 const CACHE_PREVIEW = ".preview"
 const CACHE_MP3     = ".mp3"
-const CACHE_MODE    = 493 // 0755
 
-// True when the cache directory exists or was just created.
+// True when the cache directory exists or was just created. The location
+// itself is resolved by paths_init (absolute under ~/Library on macOS,
+// CWD-relative elsewhere); this only guarantees it exists.
 func bool _cache_dir_ready[]
     var rc int;
-    &rc CACHE_DIR CACHE_MODE call mkdir !<
+    &rc &cache_dir_buf[0] DIR_MODE call mkdir_cstr !<
     rc 0 == if
         true return
     end
@@ -94,7 +96,7 @@ func bool _file_present[CStr path]
     false return
 end
 
-// Build yamufra-cache/<sanitized id>[.preview].mp3 into out (NUL-terminated);
+// Build <cache-dir>/<sanitized id>[.preview].mp3 into out (NUL-terminated);
 // false when the path does not fit or the cache directory cannot be prepared.
 pub func bool cache_path_for_track[CStr track_id, int preview, CStr out, int cap]
     call _cache_dir_ready lnot if
@@ -112,7 +114,7 @@ pub func bool cache_path_for_track[CStr track_id, int preview, CStr out, int cap
 
     &slen track_id call cstr_len !<
 
-    &need CACHE_PREFIX.len slen + !<
+    &need cache_dir_len 1 + slen + !<
     preview 0 > if
         var ex int;
         &ex need CACHE_PREVIEW.len + !<
@@ -128,8 +130,10 @@ pub func bool cache_path_for_track[CStr track_id, int preview, CStr out, int cap
     end
 
     &di 0 !<
-    &nd &out[0] 0 CACHE_PREFIX.data CACHE_PREFIX.len call copy_bytes !<
+    &nd &out[0] di &cache_dir_buf[0] cache_dir_len call copy_bytes !<
     &di nd !<
+    &out[di] '/' !<
+    &di di 1 + !<
 
     while si slen < do
         &ch track_id[si] !<

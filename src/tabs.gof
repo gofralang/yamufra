@@ -27,7 +27,7 @@ const ST_TAB_FAIL      = "Load error"
 const ST_TAB_WAVE_ZERO = "Wave is empty for now"
 
 const MSG_AUTH_T     = "Authorization required"
-const MSG_AUTH_S     = "Put your OAuth token into YM_TOKEN.txt and restart Yamufra"
+const MSG_AUTH_S     = "Put your OAuth token into ~/Library/Application Support/Yamufra/YM_TOKEN and restart Yamufra"
 const MSG_FAIL       = "Failed to load — check your connection"
 const MSG_WAVE_ZERO  = "Wave is empty for now"
 const MSG_LIKES_ZERO = "No likes yet"
@@ -525,7 +525,7 @@ pub func void tabs_init[]
         "Yamufra: token found — wave and likes are available\n" print
     else
         &tab_auth 0 !<
-        "Yamufra: YM_TOKEN.txt not found — only the Chart tab is available\n" eprint
+        "Yamufra: token not found in ~/Library/Application Support/Yamufra/YM_TOKEN — only the Chart tab is available\n" eprint
     end
 
     &active_tab 0 !<

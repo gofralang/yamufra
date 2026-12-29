@@ -1,8 +1,12 @@
 #include <raylib.h>
-#include <stdlib.h>
+#include <string.h>
 
 #define YA_GEN_SIZE 48
 
+// Codepoint bootstrap stays in C on purpose: narrow-int stores (filling an
+// i32 array) are not supported by the language yet (!< rejects i32 values),
+// so a GoFra-built codepoint list cannot cross the FFI boundary today.
+// The set is data, not policy: ASCII + Cyrillic + three typographic extras.
 static int ya_codepoints[768];
 static int ya_codepoint_count = 0;
 
@@ -19,42 +23,29 @@ static void ya_init_codepoints(void)
     ya_codepoints[ya_codepoint_count++] = 0x00B7;
 }
 
-// Load a TTF with explicit ASCII+Cyrillic codepoints; the ~48-byte Font struct hides behind a heap handle (FFI limit); NULL on failure.
-void *ya_font_load(const char *path)
+// Pure trampoline: the LoadFontEx result is dumped byte-for-byte into the
+// caller-owned buffer (raylib Font layout, 48 bytes); returns glyphCount
+// (0 marks a failed load). Every decision - validity, cleanup, retries,
+// rendering - lives on the GoFra side through the IsFontValid/UnloadFont/
+// DrawTextEx bindings. long long keeps the C-int/i64 return contract clean.
+long long ya_load_font_ex_shim(const char *path, char *out)
 {
     ya_init_codepoints();
-
     Font font = LoadFontEx(path, YA_GEN_SIZE, ya_codepoints, ya_codepoint_count);
-    if (!IsFontValid(font)) {
-        TraceLog(LOG_WARNING, "[ya-shim] failed to load font '%s'", path);
-        UnloadFont(font);
-        return NULL;
-    }
-
-    Font *held = (Font *)malloc(sizeof(Font));
-    if (held == NULL) {
-        UnloadFont(font);
-        return NULL;
-    }
-    *held = font;
-
-    TraceLog(LOG_INFO,
-             "[ya-shim] loaded '%s': baseSize=%d glyphs=%d index('Ya-cy')=%d",
-             path, held->baseSize, held->glyphCount, GetGlyphIndex(*held, 0x042F));
-    return held;
+    memcpy(out, &font, sizeof(Font));
+    return font.glyphCount;
 }
 
-// Unload and free the font handle.
-void ya_font_unload(void *font)
+// Text-draw trampoline: until the GoFra AArch64 backend grows AAPCS HFA
+// marshalling for aggregate arguments (a {f32,f32} Vector2 currently lands
+// in a GPR slot and shifts every following argument out of place), the C
+// side builds the Vector2 itself. Font bytes come from the caller-owned
+// buffer dumped by ya_load_font_ex_shim; scalar-only signature keeps the
+// FFI boundary integer-clean.
+void ya_draw_font_text(const char *font_bytes, const char *text, int x, int y, int size, Color tint)
 {
-    if (font == NULL) return;
-    UnloadFont(*(Font *)font);
-    free(font);
-}
-
-// DrawTextEx at pixel coordinates with zero letter spacing.
-void ya_draw_text(void *font, const char *text, float x, float y, float size, Color tint)
-{
-    if (font == NULL || text == NULL) return;
-    DrawTextEx(*(Font *)font, text, (Vector2){ x, y }, size, 0.0f, tint);
+    if (font_bytes == NULL || text == NULL) return;
+    Font font;
+    memcpy(&font, font_bytes, sizeof(Font));
+    DrawTextEx(font, text, (Vector2){ (float)x, (float)y }, (float)size, 0.0f, tint);
 }

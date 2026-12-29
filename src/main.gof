@@ -2,6 +2,7 @@
 #include "bindings/raylib"
 
 #include "./tracks.gof"
+#include "./paths.gof"
 #include "./player.gof"
 #include "./font.gof"
 #include "./yandex.gof"
@@ -760,6 +761,8 @@ pub func int main[]
     audio_ok lnot if
         "Yamufra: audio will be visual-only\n" print
     end
+
+    call paths_init
 
     call tabs_init
 
