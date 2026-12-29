@@ -45,12 +45,12 @@ const TOT_X         = 924
 const PH_X          = 956
 const PH_Y          = 564
 
-const SB        = 28
-const SB_Y      = 578
-const SPEAK_X   = 154
-const SPEAK_W   = 28
-const SPEED_X   = 190
-const SPEED_W   = 44
+const SB      = 28
+const SB_Y    = 578
+const SPEAK_X = 154
+const SPEAK_W = 28
+const SPEED_X = 190
+const SPEED_W = 44
 
 const VOL_PANEL_X   = 136
 const VOL_PANEL_Y   = 390
@@ -79,15 +79,15 @@ const SPD_125 = "1.25x"
 const SPD_150 = "1.5x"
 const SPD_200 = "2x"
 
-const WAVE_CX       = 500
-const WAVE_CY       = 308
-const WAVE_R        = 90
-const WAVE_HOLE_R   = 14
-const WAVE_BTN_R    = 34
-const WAVE_BTN_CY   = 456
-const WAVE_BTN_X    = 466
-const WAVE_BTN_Y    = 422
-const WAVE_BTN_S    = 68
+const WAVE_CX     = 500
+const WAVE_CY     = 308
+const WAVE_R      = 90
+const WAVE_HOLE_R = 14
+const WAVE_BTN_R  = 34
+const WAVE_BTN_CY = 456
+const WAVE_BTN_X  = 466
+const WAVE_BTN_Y  = 422
+const WAVE_BTN_S  = 68
 
 const APP_NAME   = "Yamufra"
 const PICK_HINT  = "Pick a track"
@@ -110,10 +110,10 @@ var col_knob Color        = Color{r = -12, g = -12, b = -12, a = -1}
 var quit_flag int  = 0
 var scroll_off int = 0
 
-var vol_popup bool = false
+var vol_popup bool   = false
 var speed_popup bool = false
-var vol_pct int = 100
-var speed_idx int = 3
+var vol_pct int      = 100
+var speed_idx int    = 3
 
 // Write M:SS (position under an hour) into out, NUL-terminated.
 func void fmt_time[int total_seconds, CStr out]
@@ -309,15 +309,15 @@ end
 // Wave page: vinyl circle plus play/pause button; status line only when nothing can play.
 func void draw_wave_page[]
 
-    WAVE_CX WAVE_CY WAVE_R col_btn call ya_draw_circle
+    WAVE_CX typecast f32 WAVE_CY typecast f32 WAVE_R typecast f32 col_btn call DrawCircle
     player.playing if
-        WAVE_CX WAVE_CY WAVE_R col_accent call ya_draw_circle_lines
+        WAVE_CX typecast f32 WAVE_CY typecast f32 WAVE_R typecast f32 col_accent call DrawCircleLines
     else
-        WAVE_CX WAVE_CY WAVE_R col_dim call ya_draw_circle_lines
+        WAVE_CX typecast f32 WAVE_CY typecast f32 WAVE_R typecast f32 col_dim call DrawCircleLines
     end
-    WAVE_CX WAVE_CY WAVE_HOLE_R col_bg call ya_draw_circle
+    WAVE_CX typecast f32 WAVE_CY typecast f32 WAVE_HOLE_R typecast f32 col_bg call DrawCircle
 
-    WAVE_CX WAVE_BTN_CY WAVE_BTN_R col_btn call ya_draw_circle
+    WAVE_CX typecast f32 WAVE_BTN_CY typecast f32 WAVE_BTN_R typecast f32 col_btn call DrawCircle
     player.playing if
 
         WAVE_CX 10 - WAVE_BTN_CY 12 - 8 24 col_text call DrawRectangle

@@ -28,48 +28,15 @@ func bool _ui_try_font[*string path]
 end
 
 // Load the first available system TTF with Cyrillic coverage.
-func void ui_font_init[]
-    var found bool = false
+pub func void ui_font_init[]
+    FONT_ARIAL call _ui_try_font if return end
+    FONT_HELVETICA call _ui_try_font if return end
+    FONT_VERDANA call _ui_try_font if return end
+    FONT_DEJAVU call _ui_try_font if return end
+    FONT_DEJAVU_ARCH call _ui_try_font if return end
+    FONT_WINDOWS call _ui_try_font if return end
 
-    found lnot if
-        FONT_ARIAL call _ui_try_font if
-            &found true !<
-        end
-    end
-
-    found lnot if
-        FONT_HELVETICA call _ui_try_font if
-            &found true !<
-        end
-    end
-
-    found lnot if
-        FONT_VERDANA call _ui_try_font if
-            &found true !<
-        end
-    end
-
-    found lnot if
-        FONT_DEJAVU call _ui_try_font if
-            &found true !<
-        end
-    end
-
-    found lnot if
-        FONT_DEJAVU_ARCH call _ui_try_font if
-            &found true !<
-        end
-    end
-
-    found lnot if
-        FONT_WINDOWS call _ui_try_font if
-            &found true !<
-        end
-    end
-
-    found lnot if
-        "WARNING: Yamufra: no Cyrillic-capable TTF font found, text may render incorrectly\n" eprint
-    end
+    "WARNING: Yamufra: no Cyrillic-capable TTF font found, text may render incorrectly\n" eprint
 end
 
 // Draw text with the loaded TTF (pixel coordinates and size).

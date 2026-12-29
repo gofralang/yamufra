@@ -1,12 +1,14 @@
 #include "std/types.gof"
 #include "std/io.gof"
+#include "std/fs.gof"
+#include "std/string.gof"
+#include "bindings/raylib"
 
 #include "./tracks.gof"
 #include "./player.gof"
 #include "./yandex.gof"
+#include "./xmlscan.gof"
 
-extern pub func bool ya_audio_init[]
-extern pub func void ya_audio_close[]
 extern pub func int ya_music_load[CStr path]
 extern pub func void ya_music_unload[]
 extern pub func void ya_music_update[]
@@ -19,17 +21,9 @@ extern pub func f32 ya_music_len[]
 extern pub func bool ya_music_is_playing[]
 extern pub func void ya_music_seek[f32 sec]
 extern pub func void ya_set_volume[float vol]
-extern pub func float ya_get_volume[]
 extern pub func void ya_set_rate[float rate]
-extern pub func float ya_get_rate[]
 extern pub func int ya_http_download_to_file[CStr url, CStr out_path]
-extern pub func bool ya_file_exists[CStr path]
-extern pub func bool ya_cache_path_for_track[CStr track_id, int preview, CStr out, int cap]
 extern pub func int ya_yam_build_legacy_link[CStr host, CStr path, CStr ts, CStr s, CStr out, int cap]
-extern pub func int ya_cstr_len[CStr s]
-extern pub func int ya_xml_field[CStr xml, int xml_len, CStr tag, CStr dst, int cap]
-extern pub func void ya_draw_circle[int cx, int cy, int radius, Color color]
-extern pub func void ya_draw_circle_lines[int cx, int cy, int radius, Color color]
 
 #define YA_URL_CAP 2048
 
@@ -54,6 +48,122 @@ const XL_TAG_HOST = "host"
 const XL_TAG_PATH = "path"
 const XL_TAG_TS   = "ts"
 const XL_TAG_S    = "s"
+
+const CACHE_DIR     = "yamufra-cache"
+const CACHE_PREFIX  = "yamufra-cache/"
+const CACHE_PREVIEW = ".preview"
+const CACHE_MP3     = ".mp3"
+const CACHE_MODE    = 493 // 0755
+
+// True when the cache directory exists or was just created.
+func bool _cache_dir_ready[]
+    var rc int;
+    &rc CACHE_DIR.data CACHE_MODE call mkdir_cstr !<
+    rc 0 == if
+        true return
+    end
+    rc -17 == if // EEXIST: the directory is already there
+        true return
+    end
+    false return
+end
+
+// True when path opens and holds at least one byte.
+func bool _file_present[CStr path]
+    var fd int;
+    var sz int;
+    &fd path O_RDONLY 0 call open_fd_cstr !<
+    fd 0 < if
+        false return
+    end
+    &sz fd call file_size !<
+    fd call close_fd drop
+    sz 0 > if
+        true return
+    end
+    false return
+end
+
+// Build yamufra-cache/<sanitized id>[.preview].mp3 into out (NUL-terminated);
+// false when the path does not fit or the cache directory cannot be prepared.
+pub func bool cache_path_for_track[CStr track_id, int preview, CStr out, int cap]
+    call _cache_dir_ready lnot if
+        false return
+    end
+
+    var slen int;
+    var need int;
+    var di int;
+    var nd int;
+    var si int = 0;
+    var ch char;
+    var ci int;
+    var sf bool;
+
+    &slen track_id call cstr_len !<
+
+    &need CACHE_PREFIX.len slen + !<
+    preview 0 > if
+        var ex int;
+        &ex need CACHE_PREVIEW.len + !<
+        &need ex !<
+    end
+    var ex2 int;
+    &ex2 need CACHE_MP3.len + !<
+    &need ex2 !<
+    var need1 int;
+    &need1 need 1 + !<
+    cap need1 <= if
+        false return
+    end
+
+    &di 0 !<
+    &nd &out[0] 0 CACHE_PREFIX.data CACHE_PREFIX.len call copy_bytes !<
+    &di nd !<
+
+    while si slen < do
+        &ch track_id[si] !<
+        &ci ch typecast int !<
+        &sf false !<
+        ci 65 >= ci 90 <= && if
+            &sf true !<
+        end
+        ci 97 >= ci 122 <= && if
+            &sf true !<
+        end
+        ci 48 >= ci 57 <= && if
+            &sf true !<
+        end
+        ci 46 == if
+            &sf true !<
+        end
+        ci 45 == if
+            &sf true !<
+        end
+        ci 95 == if
+            &sf true !<
+        end
+        sf if
+            &out[di] ch !<
+        else
+            &out[di] '_' !<
+        end
+        &di di 1 + !<
+        &si si 1 + !<
+    end
+
+    preview 0 > if
+        var nd2 int;
+        &nd2 &out[0] di CACHE_PREVIEW.data CACHE_PREVIEW.len call copy_bytes !<
+        &di nd2 !<
+    end
+    var nd3 int;
+    &nd3 &out[0] di CACHE_MP3.data CACHE_MP3.len call copy_bytes !<
+    &di nd3 !<
+    &out[di] '\0' !<
+
+    true return
+end
 
 func float audio_position_sec[]
     var pf f32;
@@ -83,8 +193,9 @@ end
 
 // Init the audio device; false means silent mode.
 pub func bool audio_startup[]
+    call InitAudioDevice
     var ok bool;
-    &ok call ya_audio_init !<
+    &ok call IsAudioDeviceReady !<
     ok lnot if
         "Yamufra: audio device unavailable — silent mode\n" print
     end
@@ -92,7 +203,7 @@ pub func bool audio_startup[]
 end
 
 pub func void audio_shutdown[]
-    call ya_audio_close
+    call CloseAudioDevice
 end
 
 // Stop and unload the music slot; silence until the next prepare.
@@ -170,17 +281,17 @@ end
 func void audio_prepare_for[int idx]
     &audio_done_flag 0 !<
 
-    catalog[idx].track_id feed_is_chart &cache_path_buf[0] 600 call ya_cache_path_for_track lnot if
+    catalog[idx].track_id feed_is_chart &cache_path_buf[0] 600 call cache_path_for_track lnot if
         "Yamufra: no sound for this track (empty id)\n" print
         return
     end
 
-    &cache_path_buf[0] call ya_file_exists lnot if
+    &cache_path_buf[0] call _file_present lnot if
         var di int;
         var nd int;
         var tlen int;
 
-        &tlen catalog[idx].track_id call ya_cstr_len !<
+        &tlen catalog[idx].track_id call cstr_len !<
 
         &di 0 !<
         &nd &dlreq_buf[0] di DL_INFO_PREFIX.data DL_INFO_PREFIX.len call copy_bytes !<
@@ -237,25 +348,25 @@ func void audio_prepare_for[int idx]
 
         var fx int;
 
-        &fx &json_buf[0] json_len XL_TAG_HOST.data &xml_host_b[0] 128 call ya_xml_field !<
+        &fx &json_buf[0] json_len XL_TAG_HOST.data &xml_host_b[0] 128 call xml_field !<
         fx 0 < if
             "Yamufra: descriptor has no host\n" print
             return
         end
 
-        &fx &json_buf[0] json_len XL_TAG_PATH.data &xml_path_b[0] 2048 call ya_xml_field !<
+        &fx &json_buf[0] json_len XL_TAG_PATH.data &xml_path_b[0] 2048 call xml_field !<
         fx 0 < if
             "Yamufra: descriptor has no path\n" print
             return
         end
 
-        &fx &json_buf[0] json_len XL_TAG_TS.data &xml_ts_b[0] 32 call ya_xml_field !<
+        &fx &json_buf[0] json_len XL_TAG_TS.data &xml_ts_b[0] 32 call xml_field !<
         fx 0 < if
             "Yamufra: descriptor has no ts\n" print
             return
         end
 
-        &fx &json_buf[0] json_len XL_TAG_S.data &xml_s_b[0] 128 call ya_xml_field !<
+        &fx &json_buf[0] json_len XL_TAG_S.data &xml_s_b[0] 128 call xml_field !<
         fx 0 < if
             "Yamufra: descriptor has no s\n" print
             return
