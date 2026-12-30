@@ -7,6 +7,7 @@
 #include "./font.gof"
 #include "./yandex.gof"
 #include "./audio.gof"
+#include "./covers.gof"
 #include "./tabs.gof"
 
 const WINDOW_W   = 1000
@@ -27,47 +28,48 @@ const ROW_TIME_X   = 884
 const ROW_HEART_X  = 944
 const HEART_X      = 956
 
+// Player panel: the progress strip rides the very top edge of the panel;
+// the controls row sits below it (left: volume/speed from PAD, center:
+// transport group, right: like). Times flank the strip under its ends.
 const PLAYER_Y      = 544
 const PLAYER_H      = 96
 const BTN           = 36
-const BTN_Y         = 574
-const PREV_X        = 16
-const PLAY_X        = 62
-const NEXT_X        = 108
-const INFO_X        = 246
-const INFO_TITLE_Y  = 560
-const INFO_ARTIST_Y = 584
-const CURTIME_X     = 168
-const BAR_X         = 224
-const BAR_W         = 688
-const BAR_Y         = 618
-const BAR_H         = 6
+const BTN_Y         = 572
+const PREV_X        = 436
+const PLAY_X        = 482
+const NEXT_X        = 528
+const INFO_X        = 110
+const INFO_TITLE_Y  = 566
+const INFO_ARTIST_Y = 590
+const CURTIME_X     = 16
+const TIME_ROW_Y    = 553
+const BAR_H         = 5
 const TOT_X         = 924
 const PH_X          = 956
-const PH_Y          = 564
+const PH_Y          = 584
 
 const SB      = 28
-const SB_Y    = 578
-const SPEAK_X = 154
+const SB_Y    = 576
+const SPEAK_X = 16
 const SPEAK_W = 28
-const SPEED_X = 190
+const SPEED_X = 52
 const SPEED_W = 44
 
-const VOL_PANEL_X   = 136
+const VOL_PANEL_X   = 16
 const VOL_PANEL_Y   = 390
 const VOL_PANEL_W   = 64
 const VOL_PANEL_H   = 180
-const VOL_TRACK_X   = 165
+const VOL_TRACK_X   = 45
 const VOL_TRACK_Y   = 406
 const VOL_TRACK_H   = 148
 const VOL_TRACK_BOT = 554
-const VOL_KNOB_X    = 158
+const VOL_KNOB_X    = 38
 const VOL_KNOB_W    = 20
 const VOL_KNOB_H    = 8
 
 const SPEED_N       = 7
 const SPEED_ROW_H   = 26
-const SPEED_PANEL_X = 164
+const SPEED_PANEL_X = 52
 const SPEED_PANEL_Y = 372
 const SPEED_PANEL_W = 96
 const SPEED_PANEL_H = 198
@@ -80,15 +82,13 @@ const SPD_125 = "1.25x"
 const SPD_150 = "1.5x"
 const SPD_200 = "2x"
 
-const WAVE_CX     = 500
-const WAVE_CY     = 308
-const WAVE_R      = 90
-const WAVE_HOLE_R = 14
-const WAVE_BTN_R  = 34
-const WAVE_BTN_CY = 456
-const WAVE_BTN_X  = 466
-const WAVE_BTN_Y  = 422
-const WAVE_BTN_S  = 68
+const WAVE_CX       = 500
+const WAVE_CY       = 308
+const WAVE_COVER_S  = 280
+const WAVE_TITLE_S  = 20
+const WAVE_TITLE_Y  = 96
+const WAVE_ARTIST_S = 13
+const WAVE_ARTIST_Y = 126
 
 const APP_NAME   = "Yamufra"
 const PICK_HINT  = "Pick a track"
@@ -97,6 +97,7 @@ const GLYPH_NEXT = ">>"
 
 var col_bg Color          = Color{r = 18, g = 18, b = 21, a = -1}
 var col_panel Color       = Color{r = 27, g = 27, b = 31, a = -1}
+var col_player Color      = Color{r = 32, g = 32, b = 37, a = -1}
 var col_btn Color         = Color{r = 40, g = 40, b = 46, a = -1}
 var col_row_hover Color   = Color{r = 38, g = 38, b = 44, a = -1}
 var col_row_sel Color     = Color{r = 46, g = 42, b = 16, a = -1}
@@ -262,12 +263,25 @@ func int _row_at_y[int my]
     v return
 end
 
+// Horizontal centering x for a label measured through the font trampoline
+// (real MeasureTextEx width), clamped to the left padding so long artist
+// lists stay on screen.
+func int _center_x[CStr text, int size_px]
+    var w int;
+    var x int;
+    &w text size_px call ui_text_width !<
+    &x WINDOW_W 2 / w 2 / - !<
+    x PAD < if
+        &x PAD !<
+    end
+    x return
+end
+
 func void draw_header[]
     0 0 WINDOW_W HEADER_H col_panel call DrawRectangle
 
     PAD HEADER_H 2 / 10 - 20 20 col_accent call DrawRectangle
     APP_NAME.data 46 20 22 col_text call ui_text
-    feed_status.data 150 28 13 col_dim call ui_text
     col_btn col_row_sel col_dim col_accent call draw_tabs
 end
 
@@ -276,7 +290,7 @@ func void _draw_track_row[int idx, int y, int my]
     var tbuf char[8];
     var lk bool;
 
-    player.current idx == if
+    active_tab player.np_src == idx player.np_idx == && if
         0 y WINDOW_W ROW_H col_row_sel call DrawRectangle
         0 y 4 ROW_H col_accent call DrawRectangle
     else
@@ -288,7 +302,7 @@ func void _draw_track_row[int idx, int y, int my]
     idx 1 + call int_to_cstr
     NUM_X y 12 + 14 col_dim call ui_text
 
-    player.current idx == if
+    active_tab player.np_src == idx player.np_idx == && if
         catalog[idx].title_data TITLE_X y 11 + 16 col_accent call ui_text
     else
         catalog[idx].title_data TITLE_X y 11 + 16 col_text call ui_text
@@ -307,26 +321,26 @@ func void _draw_track_row[int idx, int y, int my]
     end
 end
 
-// Wave page: vinyl circle plus play/pause button; status line only when nothing can play.
+// Wave page: the current track's cover square centered on the page with its
+// title/artist above (clicking the cover toggles playback); the status line
+// shows only when nothing can play.
 func void draw_wave_page[]
 
-    WAVE_CX typecast f32 WAVE_CY typecast f32 WAVE_R typecast f32 col_btn call DrawCircle
-    player.playing if
-        WAVE_CX typecast f32 WAVE_CY typecast f32 WAVE_R typecast f32 col_accent call DrawCircleLines
-    else
-        WAVE_CX typecast f32 WAVE_CY typecast f32 WAVE_R typecast f32 col_dim call DrawCircleLines
-    end
-    WAVE_CX typecast f32 WAVE_CY typecast f32 WAVE_HOLE_R typecast f32 col_bg call DrawCircle
+    WAVE_CX WAVE_CY WAVE_COVER_S col_btn call covers_draw_current
 
-    WAVE_CX typecast f32 WAVE_BTN_CY typecast f32 WAVE_BTN_R typecast f32 col_btn call DrawCircle
-    player.playing if
+    player.np_src 0 >= if
 
-        WAVE_CX 10 - WAVE_BTN_CY 12 - 8 24 col_text call DrawRectangle
-        WAVE_CX 2 + WAVE_BTN_CY 12 - 8 24 col_text call DrawRectangle
-    else
+        var tx int;
+        &tx np_title WAVE_TITLE_S call _center_x !<
+        player.playing if
+            np_title tx WAVE_TITLE_Y WAVE_TITLE_S col_accent call ui_text
+        else
+            np_title tx WAVE_TITLE_Y WAVE_TITLE_S col_text call ui_text
+        end
 
-        WAVE_CX 8 - WAVE_BTN_CY 14 - WAVE_CX 8 + WAVE_BTN_CY col_text call DrawLine
-        WAVE_CX 8 + WAVE_BTN_CY WAVE_CX 8 - WAVE_BTN_CY 14 + col_text call DrawLine
+        var ax int;
+        &ax np_artist WAVE_ARTIST_S call _center_x !<
+        np_artist ax WAVE_ARTIST_Y WAVE_ARTIST_S col_dim call ui_text
     end
 
     catalog_count 0 == if
@@ -395,8 +409,12 @@ func void draw_track_list[]
     &mx call GetMouseX !<
     &my call GetMouseY !<
 
-    player.current 0 >= if
-        &pc player.current !<
+    var sel int = -1
+    active_tab player.np_src == if
+        &sel player.np_idx !<
+    end
+    sel 0 >= if
+        &pc sel !<
 
         pc scroll_off VISIBLE_ROWS + >= if
             &scroll_off pc VISIBLE_ROWS - 1 + !<
@@ -438,7 +456,8 @@ func void draw_track_list[]
 end
 
 func void draw_player_bar[]
-    0 PLAYER_Y WINDOW_W PLAYER_H col_panel call DrawRectangle
+    0 PLAYER_Y 2 - WINDOW_W 2 col_btn call DrawRectangle
+    0 PLAYER_Y WINDOW_W PLAYER_H col_player call DrawRectangle
 
     PREV_X BTN_Y BTN BTN col_btn call DrawRectangle
     GLYPH_PREV.data PREV_X 9 + BTN_Y 9 + 16 col_text call ui_text
@@ -470,20 +489,16 @@ func void draw_player_bar[]
     SPEED_X SB_Y SPEED_W SB col_btn call DrawRectangle
     speed_idx SPEED_X 7 + SB_Y 8 + 10 col_text call draw_speed_label
 
-    player.current 0 >= if
-        var pcur int;
-        &pcur player.current !<
+    player.np_src 0 >= if
 
         player.playing if
-            catalog[pcur].title_data INFO_X INFO_TITLE_Y 16 col_accent call ui_text
+            np_title INFO_X INFO_TITLE_Y 16 col_accent call ui_text
         else
-            catalog[pcur].title_data INFO_X INFO_TITLE_Y 16 col_text call ui_text
+            np_title INFO_X INFO_TITLE_Y 16 col_text call ui_text
         end
-        catalog[pcur].artist_data INFO_X INFO_ARTIST_Y 13 col_dim call ui_text
+        np_artist INFO_X INFO_ARTIST_Y 13 col_dim call ui_text
 
-        var plk bool;
-        &plk catalog[pcur].liked !<
-        plk if
+        np_liked if
             PH_X PH_Y 2 col_heart_on call draw_heart
         else
             PH_X PH_Y 2 col_heart_off call draw_heart
@@ -496,15 +511,15 @@ func void draw_player_bar[]
         end
     end
 
-    BAR_X BAR_Y BAR_W BAR_H col_progress_bg call DrawRectangle
+    0 PLAYER_Y WINDOW_W BAR_H col_progress_bg call DrawRectangle
 
     var dur int;
-    &dur call player_duration !<
+    &dur np_duration !<
 
     var pos_show float;
     var dur_show float;
 
-    audio_armed_idx 0 >= audio_armed_idx player.current == && if
+    audio_matches_np if
         &pos_show call audio_position_sec !<
         &dur_show call audio_length_sec !<
     else
@@ -523,15 +538,19 @@ func void draw_player_bar[]
         end
 
         var bwf float;
-        &bwf BAR_W typecast float !<
+        &bwf WINDOW_W typecast float !<
         var fw int;
         &fw ratio bwf * typecast int !<
 
         fw 0 > if
-            BAR_X BAR_Y fw BAR_H col_accent call DrawRectangle
+            0 PLAYER_Y fw BAR_H col_accent call DrawRectangle
         end
 
-        BAR_X fw + 3 - BAR_Y 4 - 8 BAR_H 8 + col_knob call DrawRectangle
+        fw 8 >= if
+            var kx int;
+            &kx fw 4 - !<
+            kx PLAYER_Y 2 - 8 BAR_H 4 + col_knob call DrawRectangle
+        end
     end
 
     var cb1 char[8];
@@ -544,8 +563,8 @@ func void draw_player_bar[]
     &ci2 dur_show typecast int !<
     ci2 &cb2 call fmt_time
 
-    &cb1 CURTIME_X BAR_Y 5 - 13 col_dim call ui_text
-    &cb2 TOT_X BAR_Y 5 - 13 col_dim call ui_text
+    &cb1 CURTIME_X TIME_ROW_Y 12 col_dim call ui_text
+    &cb2 TOT_X TIME_ROW_Y 12 col_dim call ui_text
 
     vol_popup if
         call draw_volume_popup
@@ -599,7 +618,11 @@ func void handle_click[int mx, int my]
 
     active_tab 1 == if
 
-        mx my WAVE_BTN_X WAVE_BTN_Y WAVE_BTN_S WAVE_BTN_S call _in_rect if
+        var cov_x int;
+        var cov_y int;
+        &cov_x WAVE_CX WAVE_COVER_S 2 / - !<
+        &cov_y WAVE_CY WAVE_COVER_S 2 / - !<
+        mx my cov_x cov_y WAVE_COVER_S WAVE_COVER_S call _in_rect if
             call wave_toggle_play
         end
     else
@@ -610,7 +633,7 @@ func void handle_click[int mx, int my]
             mx ROW_HEART_X >= if
                 tidx call tracks_toggle_like
             else
-                tidx call player_select
+                active_tab tidx call select_track
             end
         end
     end
@@ -620,44 +643,43 @@ func void handle_click[int mx, int my]
             active_tab 1 == if
                 -1 call wave_flip
             else
-                call player_prev
+                -1 call visible_step
             end
         end
 
         mx my PLAY_X BTN_Y BTN BTN call _in_rect if
-            call player_toggle
-            call audio_sync_player
+            call play_pressed
         end
 
         mx my NEXT_X BTN_Y BTN BTN call _in_rect if
             active_tab 1 == if
                 1 call wave_flip
             else
-                call player_next
+                1 call visible_step
             end
         end
 
-        mx my BAR_X BAR_Y 6 - BAR_W BAR_H 12 + call _in_rect if
+        mx my 0 PLAYER_Y WINDOW_W 14 call _in_rect if
             var rx float;
-            &rx mx BAR_X - typecast float BAR_W typecast float / !<
+            &rx mx typecast float WINDOW_W typecast float / !<
             rx 1.0 > if
                 &rx 1.0 !<
             end
             rx 0.0 < if
                 &rx 0.0 !<
             end
-            rx call player_seek
+            var sdur int;
+            &sdur np_duration !<
+            sdur 0 > if
+                var el float;
+                &el sdur typecast float rx * !<
+                &player.elapsed el !<
+            end
             rx call audio_seek_from_ratio
         end
 
         mx my PH_X 8 - PH_Y 8 - 30 28 call _in_rect if
-            player.current 0 >= if
-                var pcur int;
-                &pcur player.current !<
-                var plk bool;
-                &plk catalog[pcur].liked !<
-                &catalog[pcur].liked plk lnot !<
-            end
+            call np_toggle_like
         end
     end
 end
@@ -670,21 +692,20 @@ func void handle_input[]
     &my call GetMouseY !<
 
     Key.SPACE call IsKeyPressed if
-        call player_toggle
-        call audio_sync_player
+        call play_pressed
     end
     Key.UP call IsKeyPressed if
         active_tab 1 == if
             -1 call wave_flip
         else
-            call player_prev
+            -1 call visible_step
         end
     end
     Key.DOWN call IsKeyPressed if
         active_tab 1 == if
             1 call wave_flip
         else
-            call player_next
+            1 call visible_step
         end
     end
     Key.ESCAPE call IsKeyPressed if
@@ -774,46 +795,20 @@ pub func int main[]
 
         call handle_input
 
-        audio_drives_current lnot if
-            dt call player_update
-        end
+        dt call player_visual_tick
 
         call audio_tick
         audio_done_flag 1 == if
             &audio_done_flag 0 !<
-
-            var finished_idx int;
-            &finished_idx audio_armed_idx !<
-            call audio_disarm
-
-            finished_idx player.current == if
-
-                var wave_end bool;
-                &wave_end false !<
-                active_tab 1 == if
-                    var last_idx int;
-                    &last_idx catalog_count 1 - !<
-                    finished_idx last_idx == if
-                        &wave_end true !<
-                    end
-                end
-                wave_end if
-                    call wave_refill
-                else
-                    call player_next
-                    &audio_last_tried player.current !<
-                    player.current call audio_prepare_for
-                end
-            end
+            call np_advance
         end
 
-        player.current audio_last_tried != if
-            player.current 0 >= if
-                &audio_last_tried player.current !<
-                call audio_disarm
-                player.current call audio_prepare_for
-            end
+        np_arm_pending if
+            &np_arm_pending false !<
+            call np_arm_current
         end
+
+        call np_refresh_mirror
 
         col_bg call ClearBackground
         call BeginDrawing
@@ -828,6 +823,7 @@ pub func int main[]
     end
 
     call ui_font_shutdown
+    call covers_shutdown
     call audio_shutdown
     call CloseWindow
     0 return

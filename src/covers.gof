@@ -1,0 +1,289 @@
+// Track covers: an id-keyed texture table with lazy download/load/draw.
+//
+// A cover is fetched once per track id into the shared cache directory
+// (<sanitized-id>.cover.jpg, see cache_cover_path_for_track in audio.gof)
+// and uploaded through the image shim's texture pool — Image/Texture
+// aggregates cannot cross the FFI boundary yet (no sret). Entries persist
+// for the session: tab switches and wave refills reuse already-loaded
+// textures for ids that come back, and a failed id sticks as failed so a
+// broken CDN entry never retries on every selection.
+//
+// Include order matters: main.gof places this module after audio.gof; the
+// cache-path/download primitives below come from there.
+
+#include "std/types.gof"
+#include "std/io.gof"
+#include "std/fs.gof"
+#include "std/string.gof"
+#include "bindings/raylib"
+
+#include "./tracks.gof"
+#include "./player.gof"
+#include "./audio.gof"
+
+extern pub func int ya_img_load[CStr path]
+extern pub func int ya_img_w[int slot]
+extern pub func int ya_img_h[int slot]
+extern pub func void ya_img_draw_scaled[int slot, int x, int y, int w, int h]
+extern pub func void ya_img_unload_all[]
+
+#define COV_MAX       256
+#define COV_ID_CAP    48
+#define COV_IDS_BYTES 12288 // COV_MAX * COV_ID_CAP
+#define COV_PATH_CAP  600   // cache dir (< 256) + '/' + id (< 48) + suffix + slack
+
+// Parallel tables, indexed by entry number. cov_idlen 0 marks a free slot;
+// cov_state: 0 untouched, 1 texture ready (cov_slot > 0), 2 given up.
+pub var cov_ids char[COV_IDS_BYTES]
+pub var cov_idlen int[COV_MAX]
+pub var cov_slot int[COV_MAX]
+pub var cov_state int[COV_MAX]
+
+var cov_path_buf char[COV_PATH_CAP]
+
+// True when table entry e stores exactly id (length included). Callers
+// guarantee ilen > 0.
+func bool _cov_match[int e, CStr id, int ilen]
+    var eo int;
+    var si int = 0;
+    var ti int;
+    var ca char;
+    var cb char;
+    var cai int;
+    var cbi int;
+    var stop bool;
+    var elen int;
+    var res bool = true;
+
+    &eo e COV_ID_CAP * !<
+
+    &elen cov_idlen[e] !<
+    elen ilen != if
+        false return
+    end
+
+    &stop false !<
+    while stop lnot do
+        &ti eo si + !<
+        &ca cov_ids[ti] !<
+        &cb id[si] !<
+        &cai ca typecast int !<
+        &cbi cb typecast int !<
+        cai cbi != if
+            &res false !<
+            &stop true !<
+        end
+        si 1 + ilen == if
+            &stop true !<
+        end
+        &si si 1 + !<
+    end
+    res return
+end
+
+// Find the entry storing id; -1 when absent (read-only, no insertion).
+func int _cov_find[CStr id, int ilen]
+    var e int   = 0;
+    var res int = -1;
+    var done bool;
+    var m bool;
+
+    &done false !<
+    while done lnot e COV_MAX < && do
+        &m e id ilen call _cov_match !<
+        m if
+            &res e !<
+            &done true !<
+        end
+        &e e 1 + !<
+    end
+    res return
+end
+
+// Find-or-insert: entry index for id, claiming a free slot when absent;
+// -1 when the table is full.
+func int _cov_entry[CStr id, int ilen]
+    var f int;
+    &f id ilen call _cov_find !<
+    f 0 >= if
+        f return
+    end
+
+    var e int       = 0;
+    var free_at int = -1;
+    var done bool;
+    var elen int;
+
+    &done false !<
+    while done lnot e COV_MAX < && do
+        &elen cov_idlen[e] !<
+        elen 0 == if
+            &free_at e !<
+            &done true !<
+        end
+        &e e 1 + !<
+    end
+    free_at 0 < if
+        -1 return
+    end
+
+    var eo int;
+    var ti int;
+    var nd int;
+    &eo free_at COV_ID_CAP * !<
+    &nd &cov_ids[0] eo id ilen call copy_bytes !<
+    &ti eo ilen + !<
+    &cov_ids[ti] '\0' !<
+    &cov_idlen[free_at] ilen !<
+    &cov_slot[free_at] 0 !<
+    &cov_state[free_at] 0 !<
+    free_at return
+end
+
+// Prepare the cover for a track id: build the cache path, download the
+// parsed URL once when the file is missing, upload through the shim pool.
+// Keyed by id + cover URL (not a catalog index) so hidden feeds can prepare
+// covers without touching the visible catalog.
+pub func void covers_ensure_id[CStr track_id, CStr cover_url]
+    var ilen int;
+    &ilen track_id call cstr_len !<
+    ilen 0 == ilen COV_ID_CAP >= && if
+        return
+    end
+
+    var e int;
+    &e track_id ilen call _cov_entry !<
+    e 0 < if
+        return
+    end
+
+    var st int;
+    &st cov_state[e] !<
+    st 0 != if
+        return
+    end
+
+    var okp bool;
+    &okp track_id &cov_path_buf[0] COV_PATH_CAP call cache_cover_path_for_track !<
+    okp lnot if
+        &cov_state[e] 2 !<
+        return
+    end
+
+    var present bool;
+    &present &cov_path_buf[0] call _file_present !<
+    present lnot if
+        var ulen int;
+        &ulen cover_url call cstr_len !<
+        ulen 0 == if
+            &cov_state[e] 2 !<
+            return
+        end
+
+        var rc int;
+        &rc cover_url &cov_path_buf[0] call ya_http_download_to_file !<
+        rc 0 <= if
+            "Yamufra: cover download failed (" print rc print_int ")\n" print
+            4 cover_url call TraceLog // ERROR-level: the failing URL
+            &cov_state[e] 2 !<
+            return
+        end
+        "Yamufra: cover downloaded: " print rc print_int " bytes\n" print
+    end
+
+    var slot int;
+    &slot &cov_path_buf[0] call ya_img_load !<
+    slot 0 == if
+        "Yamufra: cover image not decodable\n" eprint
+        4 &cov_path_buf[0] call TraceLog // ERROR-level: the undecodable cache file
+        &cov_state[e] 2 !<
+        return
+    end
+    &cov_slot[e] slot !<
+    &cov_state[e] 1 !<
+end
+
+// Draw the current track's cover centered in the box×box square at (cx, cy),
+// aspect-preserving fit inside the square; a flat placeholder square (caller
+// palette) marks "no cover yet". Read-only with respect to the table.
+pub func void covers_draw_current[int cx, int cy, int box, Color ph]
+    var half int;
+    var bx int;
+    var by int;
+    &half box 2 / !<
+    &bx cx half - !<
+    &by cy half - !<
+    bx by box box ph call DrawRectangle
+
+    player.np_src 0 < if
+        return
+    end
+
+    var ilen int;
+    &ilen np_track_id call cstr_len !<
+    ilen 0 == ilen COV_ID_CAP >= && if
+        return
+    end
+
+    var e int;
+    &e np_track_id ilen call _cov_find !<
+    e 0 < if
+        return
+    end
+
+    var st int;
+    &st cov_state[e] !<
+    st 1 != if
+        return
+    end
+
+    var sl int;
+    &sl cov_slot[e] !<
+    var tw int;
+    &tw sl call ya_img_w !<
+    var th int;
+    &th sl call ya_img_h !<
+    tw 0 < if
+        return
+    end
+    th 0 < if
+        return
+    end
+
+    // Fit inside the square: scale by the smaller axis ratio.
+    var swf float;
+    &swf box typecast float tw typecast float / !<
+    var shf float;
+    &shf box typecast float th typecast float / !<
+    var sf float;
+    swf shf < if
+        &sf swf !<
+    else
+        &sf shf !<
+    end
+    var dwf float;
+    &dwf tw typecast float sf * !<
+    var dhf float;
+    &dhf th typecast float sf * !<
+    var dw int;
+    &dw dwf typecast int !<
+    var dh int;
+    &dh dhf typecast int !<
+    dw 0 < if
+        return
+    end
+    dh 0 < if
+        return
+    end
+
+    var dx int;
+    var dy int;
+    &dx cx dw 2 / - !<
+    &dy cy dh 2 / - !<
+    sl dx dy dw dh call ya_img_draw_scaled
+end
+
+// Release every pooled texture; call before CloseWindow while GL is alive.
+pub func void covers_shutdown[]
+    call ya_img_unload_all
+end

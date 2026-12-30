@@ -49,3 +49,17 @@ void ya_draw_font_text(const char *font_bytes, const char *text, int x, int y, i
     memcpy(&font, font_bytes, sizeof(Font));
     DrawTextEx(font, text, (Vector2){ (float)x, (float)y }, (float)size, 0.0f, tint);
 }
+
+// Width-measure trampoline mirroring ya_draw_font_text: the Font mirror is
+// rebuilt from the caller-owned byte dump and MeasureTextEx runs on it with
+// the same spacing the draw path uses. Rounded pixels come back as long
+// long, keeping the C-int/i64 return contract clean (graph trap #12).
+long long ya_text_width(const char *font_bytes, const char *text, int size)
+{
+    if (font_bytes == NULL || text == NULL) return 0;
+    Font font;
+    memcpy(&font, font_bytes, sizeof(Font));
+    // raylib 6.x MeasureTextEx returns a Vector2 size; .x is the pixel width.
+    Vector2 sz = MeasureTextEx(font, text, (float)size, 0.0f);
+    return (long long)(sz.x + 0.5f);
+}

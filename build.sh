@@ -5,9 +5,11 @@ ROOT="$(cd "$(dirname "$0")" && pwd)"
 SHIM_SRC="$ROOT/src/shim/font_shim.c"
 CURL_SRC="$ROOT/src/shim/curl_shim.c"
 PLAYER_SRC="$ROOT/src/shim/player_shim.m"
+IMAGE_SRC="$ROOT/src/shim/image_shim.m"
 SHIM_OBJ="$ROOT/.build/font_shim.o"
 CURL_OBJ="$ROOT/.build/curl_shim.o"
 PLAYER_OBJ="$ROOT/.build/player_shim.o"
+IMAGE_OBJ="$ROOT/.build/image_shim.o"
 OUT="${1:-$ROOT/yamufra}"
 
 mkdir -p "$ROOT/.build"
@@ -25,6 +27,8 @@ CC="${CC:-clang}"
 "$CC" -std=c11 -O1 -Wall -Wextra $CFLAGS -c "$CURL_SRC" -o "$CURL_OBJ"
 # shellcheck disable=SC2086
 "$CC" -x objective-c -fobjc-arc -O1 -Wall -Wextra $CFLAGS -c "$PLAYER_SRC" -o "$PLAYER_OBJ"
+# shellcheck disable=SC2086
+"$CC" -x objective-c -fobjc-arc -O1 -Wall -Wextra $CFLAGS -c "$IMAGE_SRC" -o "$IMAGE_OBJ"
 
 if command -v gofra >/dev/null 2>&1; then
     GOFRA=(gofra)
@@ -36,8 +40,11 @@ fi
     --linker-arg "$SHIM_OBJ" \
     --linker-arg "$CURL_OBJ" \
     --linker-arg "$PLAYER_OBJ" \
+    --linker-arg "$IMAGE_OBJ" \
     --linker-arg=-framework --linker-arg=AVFoundation \
     --linker-arg=-framework --linker-arg=Foundation \
+    --linker-arg=-framework --linker-arg=CoreGraphics \
+    --linker-arg=-framework --linker-arg=ImageIO \
     --linker-arg=-lcurl \
     -o "$OUT"
 

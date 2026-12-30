@@ -74,6 +74,7 @@ end
 #define YM_FORMS_CAP    5120
 #define YM_TITLE_POOL   32768
 #define YM_URL_BUF_CAP  256
+#define YM_COVER_POOL   32768
 
 const YM_INFO_URL     = "https://login.yandex.ru/info?format=json"
 const YM_LIKES_PREFIX = "https://api.music.yandex.net/users/"
@@ -89,6 +90,14 @@ const FORM_KEY   = "track-ids="
 const FORM_SEP   = "&"
 const FORM_IDSEP = ":"
 const ARTIST_SEP = ", "
+
+// Cover URIs arrive scheme-less with a '%%' size placeholder; the CDN only
+// serves concrete sizes. "300x300" and "400x400" verified live (HTTP 200 +
+// valid baseline JPEG, real 400x400 pixels) against the music-avatars host;
+// 400x400 picked for the enlarged wave-page cover. Expanded once at parse
+// time into cover_pool.
+const COVER_HTTPS     = "https://"
+const COVER_SIZE_SPEC = "400x400"
 
 const YM_EMPTY_TOKEN = ""
 
@@ -106,6 +115,11 @@ pub var id_pool char[8192]
 pub var id_pool_used int = 0
 pub var title_pool char[YM_TITLE_POOL]
 pub var title_pool_used int = 0
+pub var cover_pool char[YM_COVER_POOL]
+pub var cover_pool_used int = 0
+// Shared empty CStr for tracks without a usable coverUri; explicitly NUL'd
+// at the top of every populate pass (do not rely on section zero-init).
+pub var cover_none_buf char[1]
 pub var yam_http_status int = 0
 pub var yam_diag int        = 0
 pub var feed_is_chart int   = 0
@@ -458,15 +472,89 @@ pub func int _yam_fetch_details[]
     n return
 end
 
+// Expand a coverUri span (raw JSON bytes at [cs, cs+cl)) into out: prepend
+// https:// and substitute every '%%' size placeholder with the fixed 300x300
+// preset (the CDN rejects the bare template). Growth is bounded by 4 output
+// bytes per input byte plus the prefix/NUL slack, so callers pass the
+// remaining pool capacity. Result length, or -1 when it does not fit.
+func int _yam_expand_cover[int cs, int cl, CStr out, int cap]
+    var di int = 0;
+    var si int = 0;
+    var nd int;
+    var ti int;
+    var cend int;
+    var ch char;
+    var ci int;
+    var nc char;
+    var nci int;
+    var fits bool;
+
+    &fits cl 4 * 10 + cap < !<
+    fits lnot if
+        -1 return
+    end
+
+    // Absolute end of the span: ti walks json_buf offsets, cl is a length.
+    &cend cs cl + !<
+
+    &nd &out[0] di COVER_HTTPS.data COVER_HTTPS.len call copy_bytes !<
+    &di nd !<
+
+    while si cl < do
+        &ti cs si + !<
+        &ch json_buf[ti] !<
+        &ci ch typecast int !<
+
+        ci 37 == if // '%'
+            &ti ti 1 + !<
+            ti cend < if
+                &nc json_buf[ti] !<
+                &nci nc typecast int !<
+                nci 37 == if
+                    // A '%%' pair: emit the concrete size preset instead.
+                    &nd &out[0] di COVER_SIZE_SPEC.data COVER_SIZE_SPEC.len call copy_bytes !<
+                    &di nd !<
+                    &si si 2 + !<
+                else
+                    &out[di] ch !<
+                    &di di 1 + !<
+                    &si si 1 + !<
+                end
+            else
+                // Trailing single '%': keep it literally.
+                &out[di] ch !<
+                &di di 1 + !<
+                &si si 1 + !<
+            end
+        else
+            &out[di] ch !<
+            &di di 1 + !<
+            &si si 1 + !<
+        end
+    end
+
+    &out[di] '\0' !<
+    di return
+end
+
 // Parse the details response into the catalog (skips null titles).
 pub func int _yam_populate[]
     call tracks_reset
     &artist_pool_used 0 !<
     &title_pool_used 0 !<
     &id_pool_used 0 !<
+    &cover_pool_used 0 !<
+    &cover_none_buf[0] '\0' !<
 
     var r int;
     var rc int;
+    var kc int;
+    var cok bool;
+    var cps int;
+    var cpl int;
+    var cm int;
+    var rem int;
+    var cvlen int;
     var p int;
     var obj_lo int;
     var obj_hi int;
@@ -635,6 +723,21 @@ pub func int _yam_populate[]
                     &artist_pool_used artist_pool_used 1 + !<
                 end
 
+                // coverUri spans are captured right away (js_span_* globals
+                // are overwritten by the next quoted-key scan). The search
+                // range includes nested album objects; their coverUri comes
+                // first in practice and matches the track-level one.
+                &cps -1 !<
+                &cpl 0 !<
+                &kc "coverUri" obj_lo obj_hi call _js_key !<
+                kc 0 >= if
+                    &cok kc call _js_quoted !<
+                    cok if
+                        &cps js_span_start !<
+                        &cpl js_span_len !<
+                    end
+                end
+
                 &ms 0 !<
                 &kd "durationMs" obj_lo obj_hi call _js_key !<
                 kd 0 >= if
@@ -656,6 +759,23 @@ pub func int _yam_populate[]
                         &catalog[catalog_count].title_data &title_pool[tm] !<
                         &catalog[catalog_count].artist_data &artist_pool[pool_mark] !<
                         &catalog[catalog_count].track_id &id_pool[imark] !<
+                        // Cover URL for this row: expanded into cover_pool,
+                        // or the shared empty string when missing/too long.
+                        &cm cover_pool_used !<
+                        &cvlen -1 !<
+                        cps 0 >= cpl 0 > && if
+                            &rem YM_COVER_POOL cm - !<
+                            &cvlen cps cpl &cover_pool[cm] rem call _yam_expand_cover !<
+                        end
+                        cvlen 0 > if
+                            // cvlen excludes the NUL the helper wrote at
+                            // cover_pool[cm+cvlen]; the next entry must start
+                            // AFTER it (mirror of the title-pool bookkeeping).
+                            &cover_pool_used cm cvlen 1 + + !<
+                            &catalog[catalog_count].cover_data &cover_pool[cm] !<
+                        else
+                            &catalog[catalog_count].cover_data &cover_none_buf[0] !<
+                        end
                         &catalog[catalog_count].duration sec !<
                         &catalog[catalog_count].liked true !<
                         &catalog_count catalog_count 1 + !<
@@ -685,10 +805,19 @@ pub func int _yam_populate_nested[int wave_mode]
     &artist_pool_used 0 !<
     &title_pool_used 0 !<
     &id_pool_used 0 !<
+    &cover_pool_used 0 !<
+    &cover_none_buf[0] '\0' !<
 
     var r int;
     var ch int;
     var tr int;
+    var kc int;
+    var cok bool;
+    var cps int;
+    var cpl int;
+    var cm int;
+    var rem int;
+    var cvlen int;
     var p int;
     var obj_lo int;
     var obj_hi int;
@@ -888,6 +1017,18 @@ pub func int _yam_populate_nested[int wave_mode]
                             &artist_pool_used artist_pool_used 1 + !<
                         end
 
+                        // coverUri spans: see the note in _yam_populate.
+                        &cps -1 !<
+                        &cpl 0 !<
+                        &kc "coverUri" tlo thi call _js_key !<
+                        kc 0 >= if
+                            &cok kc call _js_quoted !<
+                            cok if
+                                &cps js_span_start !<
+                                &cpl js_span_len !<
+                            end
+                        end
+
                         &ms 0 !<
                         &kd "durationMs" tlo thi call _js_key !<
                         kd 0 >= if
@@ -909,6 +1050,20 @@ pub func int _yam_populate_nested[int wave_mode]
                                 &catalog[catalog_count].title_data &title_pool[tm] !<
                                 &catalog[catalog_count].artist_data &artist_pool[pool_mark] !<
                                 &catalog[catalog_count].track_id &id_pool[imark] !<
+                                // Cover URL for this row: see _yam_populate.
+                                &cm cover_pool_used !<
+                                &cvlen -1 !<
+                                cps 0 >= cpl 0 > && if
+                                    &rem YM_COVER_POOL cm - !<
+                                    &cvlen cps cpl &cover_pool[cm] rem call _yam_expand_cover !<
+                                end
+                                cvlen 0 > if
+                                    // NUL-aware advance: see _yam_populate.
+                                    &cover_pool_used cm cvlen 1 + + !<
+                                    &catalog[catalog_count].cover_data &cover_pool[cm] !<
+                                else
+                                    &catalog[catalog_count].cover_data &cover_none_buf[0] !<
+                                end
                                 &catalog[catalog_count].duration sec !<
                                 &catalog[catalog_count].liked false !<
                                 &catalog_count catalog_count 1 + !<

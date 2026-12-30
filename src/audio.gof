@@ -27,9 +27,9 @@ extern pub func int ya_http_download_to_file[CStr url, CStr out_path]
 
 #define YA_URL_CAP 2048
 
-pub var audio_armed_idx int  = -1
-pub var audio_last_tried int = -2
-pub var audio_done_flag int  = 0
+pub var audio_armed bool = false
+pub var audio_armed_id_buf char[64]
+pub var audio_done_flag int = 0
 
 var dlreq_buf char[512]
 var dlink_buf char[YA_URL_CAP]
@@ -64,6 +64,7 @@ const XL_TAG_S    = "s"
 // live here. DIR_MODE comes from paths.gof.
 const CACHE_PREVIEW = ".preview"
 const CACHE_MP3     = ".mp3"
+const CACHE_COVER   = ".cover.jpg"
 
 // True when the cache directory exists or was just created. The location
 // itself is resolved by paths_init (absolute under ~/Library on macOS,
@@ -80,8 +81,9 @@ func bool _cache_dir_ready[]
     false return
 end
 
-// True when path opens and holds at least one byte.
-func bool _file_present[CStr path]
+// True when path opens and holds at least one byte. Pub: covers.gof reuses
+// it for the .cover.jpg cache-hit check.
+pub func bool _file_present[CStr path]
     var fd int;
     var sz int;
     &fd path O_RDONLY 0 call open_fd_cstr !<
@@ -179,6 +181,82 @@ pub func bool cache_path_for_track[CStr track_id, int preview, CStr out, int cap
     true return
 end
 
+// Build <cache-dir>/<sanitized id>.cover.jpg into out (NUL-terminated);
+// false when the path does not fit or the cache directory cannot be prepared.
+// Mirrors cache_path_for_track's sanitization; consolidating the two is
+// phase-1 refactoring territory (see AGENTS.md), kept separate for now so
+// the proven audio path stays untouched.
+pub func bool cache_cover_path_for_track[CStr track_id, CStr out, int cap]
+    call _cache_dir_ready lnot if
+        false return
+    end
+
+    var slen int;
+    var need int;
+    var di int;
+    var nd int;
+    var si int = 0;
+    var ch char;
+    var ci int;
+    var sf bool;
+
+    &slen track_id call cstr_len !<
+
+    &need cache_dir_len 1 + slen + !<
+    var ex2 int;
+    &ex2 need CACHE_COVER.len + !<
+    &need ex2 !<
+    var need1 int;
+    &need1 need 1 + !<
+    cap need1 <= if
+        false return
+    end
+
+    &di 0 !<
+    &nd &out[0] di &cache_dir_buf[0] cache_dir_len call copy_bytes !<
+    &di nd !<
+    &out[di] '/' !<
+    &di di 1 + !<
+
+    while si slen < do
+        &ch track_id[si] !<
+        &ci ch typecast int !<
+        &sf false !<
+        ci 65 >= ci 90 <= && if
+            &sf true !<
+        end
+        ci 97 >= ci 122 <= && if
+            &sf true !<
+        end
+        ci 48 >= ci 57 <= && if
+            &sf true !<
+        end
+        ci 46 == if
+            &sf true !<
+        end
+        ci 45 == if
+            &sf true !<
+        end
+        ci 95 == if
+            &sf true !<
+        end
+        sf if
+            &out[di] ch !<
+        else
+            &out[di] '_' !<
+        end
+        &di di 1 + !<
+        &si si 1 + !<
+    end
+
+    var nd3 int;
+    &nd3 &out[0] di CACHE_COVER.data CACHE_COVER.len call copy_bytes !<
+    &di nd3 !<
+    &out[di] '\0' !<
+
+    true return
+end
+
 func float audio_position_sec[]
     var pf f32;
     &pf call ya_music_pos !<
@@ -195,10 +273,40 @@ func float audio_length_sec[]
     wf return
 end
 
-// True when the armed stream is the currently selected track.
-func bool audio_drives_current[]
-    audio_armed_idx 0 >= if
-        audio_armed_idx player.current == if
+// Byte-equal compare of two NUL-terminated ids (char compares via int cast,
+// graph trap #10).
+func bool _ids_eq[CStr a, CStr b]
+    var i int = 0;
+    var ca char;
+    var cb char;
+    var cai int;
+    var cbi int;
+    var stop bool;
+    var res bool = true;
+
+    &stop false !<
+    while stop lnot do
+        &ca a[i] !<
+        &cb b[i] !<
+        &cai ca typecast int !<
+        &cbi cb typecast int !<
+        cai cbi != if
+            &res false !<
+            &stop true !<
+        end
+        cai 0 == if
+            &stop true !<
+        end
+        &i i 1 + !<
+    end
+    res return
+end
+
+// True when the armed stream is the NowPlaying track (id compare, graph
+// trap #12 style: mirrors are refreshed every frame by tabs.gof).
+pub func bool audio_matches_np[]
+    audio_armed if
+        &audio_armed_id_buf[0] np_track_id call _ids_eq if
             true return
         end
     end
@@ -222,17 +330,17 @@ end
 
 // Stop and unload the music slot; silence until the next prepare.
 pub func void audio_disarm[]
-    audio_armed_idx 0 >= if
+    audio_armed if
         call ya_music_stop
         call ya_music_unload
     end
-    &audio_armed_idx -1 !<
+    &audio_armed false !<
     &audio_done_flag 0 !<
 end
 
 // Resume/pause the stream to match player.playing.
 pub func void audio_sync_player[]
-    audio_armed_idx 0 >= if
+    audio_armed if
         player.playing if
             call ya_music_resume
         else
@@ -253,7 +361,7 @@ end
 
 // Seek the real stream by a [0..1] fraction and mirror elapsed.
 pub func void audio_seek_from_ratio[float r]
-    audio_drives_current if
+    audio_matches_np if
         var ln float;
         &ln call audio_length_sec !<
         ln 0.0 > if
@@ -269,7 +377,7 @@ end
 
 // Per-frame tick: detect the natural end of the current track.
 pub func void audio_tick[]
-    audio_armed_idx 0 >= if
+    audio_armed if
         call ya_music_update
 
         var pf float;
@@ -372,10 +480,13 @@ func int _build_legacy_link[CStr host, CStr path, CStr ts, CStr s, CStr out, int
 end
 
 // Blocking: download-info -> signed link -> cache file -> load and play.
-pub func void audio_prepare_for[int idx]
+// Keyed by track id (plus the preview flag from the source feed's rule),
+// never by a catalog index: a hidden feed's queue can arm without the
+// visible catalog being swapped.
+pub func void audio_prepare_for_id[CStr track_id, int preview]
     &audio_done_flag 0 !<
 
-    catalog[idx].track_id feed_is_chart &cache_path_buf[0] 600 call cache_path_for_track lnot if
+    track_id preview &cache_path_buf[0] 600 call cache_path_for_track lnot if
         "Yamufra: no sound for this track (empty id)\n" print
         return
     end
@@ -385,12 +496,12 @@ pub func void audio_prepare_for[int idx]
         var nd int;
         var tlen int;
 
-        &tlen catalog[idx].track_id call cstr_len !<
+        &tlen track_id call cstr_len !<
 
         &di 0 !<
         &nd &dlreq_buf[0] di DL_INFO_PREFIX.data DL_INFO_PREFIX.len call copy_bytes !<
         &di nd !<
-        &nd &dlreq_buf[0] di catalog[idx].track_id tlen call copy_bytes !<
+        &nd &dlreq_buf[0] di track_id tlen call copy_bytes !<
         &di nd !<
         &nd &dlreq_buf[0] di DL_INFO_SUFFIX.data DL_INFO_SUFFIX.len call copy_bytes !<
         &di nd !<
@@ -494,5 +605,16 @@ pub func void audio_prepare_for[int idx]
     end
 
     call ya_music_play
-    &audio_armed_idx idx !<
+
+    // Mirror the armed id (capped at the buffer width minus the NUL) so
+    // audio_matches_np can compare streams without catalog indices.
+    var alen int;
+    var acp int;
+    &alen track_id call cstr_len !<
+    alen 63 >= if
+        &alen 63 !<
+    end
+    &acp &audio_armed_id_buf[0] 0 track_id alen call copy_bytes !<
+    &audio_armed_id_buf[alen] '\0' !<
+    &audio_armed true !<
 end

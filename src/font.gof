@@ -11,6 +11,7 @@
 // DrawTextEx(Vector2) would misplace every argument after the struct.
 extern pub func int ya_load_font_ex_shim[CStr path, CStr font_out]
 extern pub func void ya_draw_font_text[CStr font_bytes, CStr text, int x, int y, int size_px, Color tint]
+extern pub func int ya_text_width[CStr font_bytes, CStr text, int size_px]
 
 const FONT_ARIAL       = "/System/Library/Fonts/Supplemental/Arial.ttf"
 const FONT_HELVETICA   = "/System/Library/Fonts/Helvetica.ttc"
@@ -64,6 +65,18 @@ pub func void ui_text[CStr text, int x, int y, int size_px, Color tint]
     ui_font_ready if
         &ui_font typecast CStr text x y size_px tint call ya_draw_font_text
     end
+end
+
+// Measured pixel width of text in the loaded font through the C trampoline
+// (MeasureTextEx on the Font mirror, same spacing as the draw path); 0 when
+// no font is ready. The GoFra side declares the long long return as int.
+pub func int ui_text_width[CStr text, int size_px]
+    ui_font_ready lnot if
+        0 return
+    end
+    var w int;
+    &w &ui_font typecast CStr text size_px call ya_text_width !<
+    w return
 end
 
 // Unload the font stored in the mirror.

@@ -6,6 +6,7 @@
 #include "yandex.gof"
 #include "player.gof"
 #include "audio.gof"
+#include "covers.gof"
 #include "font.gof"
 
 const TAB_W          = 96
@@ -40,25 +41,38 @@ pub var tab_state_chart int = -1
 pub var tab_state_wave int  = -1
 pub var tab_state_likes int = -1
 
+// NowPlaying plumbing (phase 2): the wave queue ran dry and needs a fresh
+// batch on the next wave-tab entry / manual flip; a selection happened and
+// the stream must arm from the source stash on the next frame.
+pub var wave_refill_pending bool = false
+pub var np_arm_pending bool      = false
+
+// Safe empty CStr for cleared mirrors (NUL'd in tabs_init).
+var np_none_buf char[1]
+
 #define STASH_TITLE_CAP  12288
 #define STASH_ARTIST_CAP 8192
 #define STASH_ID_CAP     4096
+#define STASH_COVER_CAP  24576
 
 var stash_ct char[STASH_TITLE_CAP]
 var stash_ca char[STASH_ARTIST_CAP]
 var stash_ci char[STASH_ID_CAP]
+var stash_cc char[STASH_COVER_CAP]
 var stash_cr Track[TRACK_MAX]
 var stash_cn int = 0
 
 var stwt char[STASH_TITLE_CAP]
 var swa char[STASH_ARTIST_CAP]
 var swi char[STASH_ID_CAP]
+var swc char[STASH_COVER_CAP]
 var swr Track[TRACK_MAX]
 var swn int = 0
 
 var stlt char[STASH_TITLE_CAP]
 var sla char[STASH_ARTIST_CAP]
 var sli char[STASH_ID_CAP]
+var slc char[STASH_COVER_CAP]
 var slr Track[TRACK_MAX]
 var sln int = 0
 
@@ -88,6 +102,7 @@ pub func void _stash_write_chart[]
     var ot int     = 0
     var oa int     = 0
     var oi int     = 0
+    var co int     = 0
     var wstop bool = false
     var bo int;
     var ba int;
@@ -126,6 +141,17 @@ pub func void _stash_write_chart[]
         &stash_cr[i].duration catalog[i].duration !<
         &stash_cr[i].liked catalog[i].liked !<
 
+        // Cover URL string into the stash's own pool (empty string when the
+        // track has none); on overflow fall back to the shared empty CStr.
+        &no catalog[i].cover_data &stash_cc[0] co STASH_COVER_CAP call _tab_copy_str !<
+        no 0 >= if
+            &stash_cr[i].cover_data &stash_cc[co] !<
+            &co no !<
+        else
+            &stash_cr[i].cover_data &cover_none_buf[0] !<
+            &wstop true !<
+        end
+
         &i i 1 + !<
     end
 
@@ -144,6 +170,7 @@ pub func void _stash_write_wave[]
     var ot int     = 0
     var oa int     = 0
     var oi int     = 0
+    var co int     = 0
     var wstop bool = false
     var bo int;
     var ba int;
@@ -182,6 +209,15 @@ pub func void _stash_write_wave[]
         &swr[i].duration catalog[i].duration !<
         &swr[i].liked catalog[i].liked !<
 
+        &no catalog[i].cover_data &swc[0] co STASH_COVER_CAP call _tab_copy_str !<
+        no 0 >= if
+            &swr[i].cover_data &swc[co] !<
+            &co no !<
+        else
+            &swr[i].cover_data &cover_none_buf[0] !<
+            &wstop true !<
+        end
+
         &i i 1 + !<
     end
 
@@ -200,6 +236,7 @@ pub func void _stash_write_likes[]
     var ot int     = 0
     var oa int     = 0
     var oi int     = 0
+    var co int     = 0
     var wstop bool = false
     var bo int;
     var ba int;
@@ -238,6 +275,15 @@ pub func void _stash_write_likes[]
         &slr[i].duration catalog[i].duration !<
         &slr[i].liked catalog[i].liked !<
 
+        &no catalog[i].cover_data &slc[0] co STASH_COVER_CAP call _tab_copy_str !<
+        no 0 >= if
+            &slr[i].cover_data &slc[co] !<
+            &co no !<
+        else
+            &slr[i].cover_data &cover_none_buf[0] !<
+            &wstop true !<
+        end
+
         &i i 1 + !<
     end
 
@@ -254,6 +300,7 @@ pub func void _stash_restore_chart[]
         &catalog[i].track_id stash_cr[i].track_id !<
         &catalog[i].duration stash_cr[i].duration !<
         &catalog[i].liked stash_cr[i].liked !<
+        &catalog[i].cover_data stash_cr[i].cover_data !<
         &i i 1 + !<
     end
 end
@@ -268,6 +315,7 @@ pub func void _stash_restore_wave[]
         &catalog[i].track_id swr[i].track_id !<
         &catalog[i].duration swr[i].duration !<
         &catalog[i].liked swr[i].liked !<
+        &catalog[i].cover_data swr[i].cover_data !<
         &i i 1 + !<
     end
 end
@@ -282,8 +330,229 @@ pub func void _stash_restore_likes[]
         &catalog[i].track_id slr[i].track_id !<
         &catalog[i].duration slr[i].duration !<
         &catalog[i].liked slr[i].liked !<
+        &catalog[i].cover_data slr[i].cover_data !<
         &i i 1 + !<
     end
+end
+
+// Point the catalog back at the stash of the visible tab (used when a
+// rebuild ran against the scratch catalog and the view must stay put).
+func void _restore_visible_catalog[]
+    active_tab 0 == if
+        call _stash_restore_chart
+    end
+    active_tab 1 == if
+        call _stash_restore_wave
+    end
+    active_tab 2 == if
+        call _stash_restore_likes
+    end
+end
+
+// Length of a source feed's queue (its stash array).
+func int _queue_len[int src]
+    var res int = 0
+    src 0 == if
+        &res stash_cn !<
+    end
+    src 1 == if
+        &res swn !<
+    end
+    src 2 == if
+        &res sln !<
+    end
+    res return
+end
+
+// Preview-cache rule per source feed: the chart feed streams 30s previews.
+func int _src_preview[int src]
+    var res int = 0
+    src 0 == if
+        &res 1 !<
+    end
+    res return
+end
+
+// Copy the NowPlaying record's fields into the mirrors (player.gof).
+pub func void np_refresh_mirror[]
+    var src int;
+    &src player.np_src !<
+    src 0 < if
+        &np_track_id &np_none_buf[0] !<
+        &np_title &np_none_buf[0] !<
+        &np_artist &np_none_buf[0] !<
+        &np_cover &np_none_buf[0] !<
+        &np_duration 0 !<
+        &np_liked false !<
+        return
+    end
+    var si int;
+    &si player.np_idx !<
+    src 0 == if
+        &np_track_id stash_cr[si].track_id !<
+        &np_title stash_cr[si].title_data !<
+        &np_artist stash_cr[si].artist_data !<
+        &np_cover stash_cr[si].cover_data !<
+        &np_duration stash_cr[si].duration !<
+        &np_liked stash_cr[si].liked !<
+    end
+    src 1 == if
+        &np_track_id swr[si].track_id !<
+        &np_title swr[si].title_data !<
+        &np_artist swr[si].artist_data !<
+        &np_cover swr[si].cover_data !<
+        &np_duration swr[si].duration !<
+        &np_liked swr[si].liked !<
+    end
+    src 2 == if
+        &np_track_id slr[si].track_id !<
+        &np_title slr[si].title_data !<
+        &np_artist slr[si].artist_data !<
+        &np_cover slr[si].cover_data !<
+        &np_duration slr[si].duration !<
+        &np_liked slr[si].liked !<
+    end
+end
+
+// Select a track inside its source feed's queue: NowPlaying pointer, fresh
+// elapsed/playing state, refreshed mirrors and an arm request.
+pub func void select_track[int src, int idx]
+    &player.np_src src !<
+    &player.np_idx idx !<
+    &player.elapsed 0.0 !<
+    &player.playing true !<
+    call np_refresh_mirror
+    &np_arm_pending true !<
+end
+
+// Flip the liked flag of the NowPlaying record inside its stash queue.
+pub func void np_toggle_like[]
+    var src int;
+    &src player.np_src !<
+    src 0 < if
+        return
+    end
+    var si int;
+    &si player.np_idx !<
+    var lk bool;
+    src 0 == if
+        &lk stash_cr[si].liked !<
+        &stash_cr[si].liked lk lnot !<
+    end
+    src 1 == if
+        &lk swr[si].liked !<
+        &swr[si].liked lk lnot !<
+    end
+    src 2 == if
+        &lk slr[si].liked !<
+        &slr[si].liked lk lnot !<
+    end
+    call np_refresh_mirror
+end
+
+// Natural end (or visual-mode end): step inside the SOURCE queue; a dry
+// wave marks a pending refill instead of blocking the UI; other feeds stop
+// quietly keeping NowPlaying.
+pub func void np_advance[]
+    var src int;
+    &src player.np_src !<
+    src 0 < if
+        return
+    end
+    var nxt int;
+    &nxt player.np_idx 1 + !<
+    var cnt int;
+    &cnt src call _queue_len !<
+    nxt cnt < if
+        src nxt call select_track
+    else
+        &player.playing false !<
+        call audio_disarm
+        src 1 == if
+            &wave_refill_pending true !<
+        end
+    end
+end
+
+// Cover + audio arm for the NowPlaying record, straight from the source
+// stash (the visible catalog is never touched).
+pub func void np_arm_current[]
+    var src int;
+    &src player.np_src !<
+    src 0 < if
+        return
+    end
+    var si int;
+    &si player.np_idx !<
+    var pv int;
+    &pv src call _src_preview !<
+    src 0 == if
+       stash_cr[si].track_id stash_cr[si].cover_data call covers_ensure_id
+       stash_cr[si].track_id pv call audio_prepare_for_id
+    end
+    src 1 == if
+         swr[si].track_id swr[si].cover_data call covers_ensure_id
+         swr[si].track_id pv call audio_prepare_for_id
+    end
+    src 2 == if
+         slr[si].track_id slr[si].cover_data call covers_ensure_id
+         slr[si].track_id pv call audio_prepare_for_id
+    end
+end
+
+// Visual position tick for when no armed stream drives playback; at the
+// track end it hands over to the shared queue advance.
+pub func void player_visual_tick[float dt]
+    audio_matches_np if
+        return
+    end
+    player.playing if
+        player.np_src 0 >= if
+            &player.elapsed player.elapsed dt + !<
+            np_duration 0 > if
+                var ed int;
+                &ed player.elapsed typecast int !<
+                ed np_duration >= if
+                    call np_advance
+                end
+            end
+        end
+    end
+end
+
+// Step the VISIBLE tab's catalog with wrap-around (prev/next buttons and
+// keys): re-arms playback on the chosen track of that feed.
+pub func void visible_step[int dir]
+    var src int;
+    &src active_tab !<
+    var cnt int;
+    &cnt catalog_count !<
+    cnt 0 <= if
+        return
+    end
+    var cur int;
+    &cur player.np_idx !<
+    player.np_src src != if
+        &cur -1 !<
+    end
+    var tgt int;
+    dir 0 < if
+        cur 0 > if
+            &tgt cur 1 - !<
+        else
+            &tgt cnt 1 - !<
+        end
+    else
+        cur 0 < if
+            &tgt 0 !<
+        else
+            &tgt cur 1 + !<
+        end
+        tgt cnt >= if
+            &tgt 0 !<
+        end
+    end
+    src tgt call select_track
 end
 
 // First load of the chart source (anonymous); sets the tab state.
@@ -291,6 +560,7 @@ pub func void _tab_load_chart[]
     call tracks_reset
     var cn int;
     &cn call _yam_chart_flow !<
+    call _stash_write_chart
     cn 0 > if
         "Yamufra: chart loaded: " print cn print_int " tracks (30s previews)\n" print
         &tab_state_chart 0 !<
@@ -314,6 +584,7 @@ pub func void _tab_load_wave[]
         else
             var wp int;
             &wp 1 call _yam_populate_nested !<
+            call _stash_write_wave
             wp 0 > if
                 "Yamufra: wave loaded: " print wp print_int " tracks\n" print
                 &tab_state_wave 0 !<
@@ -337,6 +608,7 @@ pub func void _tab_load_likes[]
     else
         var la int;
         &la call _yam_likes_flow !<
+        call _stash_write_likes
         la 0 > if
             "Yamufra: likes loaded: " print la print_int " tracks\n" print
             &tab_state_likes 0 !<
@@ -350,31 +622,18 @@ pub func void _tab_load_likes[]
     end
 end
 
-// Disarm audio and reset the selection before rebuilding the wave catalog.
-func void _wave_reset_play[]
-    call audio_disarm
-    &player.current -1 !<
-    &player.elapsed 0.0 !<
-    &player.playing false !<
-    &audio_last_tried -2 !<
-end
-
-// Fetch a fresh station batch (the rotor queue rotates between requests) and resume from its first track.
+// Fetch a fresh station batch (the rotor queue rotates between requests)
+// into the wave stash; the visible catalog is restored right after so the
+// list never shows the scratch batch, and playback resumes at track 0.
 pub func void wave_refill[]
     tab_auth 0 == if
         return
     end
 
-    call _wave_reset_play
-
     var wn int;
     &wn call _yam_wave_fetch !<
     wn 0 <= if
-
         "Yamufra: wave — new batch fetch failed, continuing with the old one\n" print
-        catalog_count 0 > if
-            0 call player_select
-        end
         return
     end
 
@@ -383,52 +642,86 @@ pub func void wave_refill[]
     wp 0 > if
         "Yamufra: wave — new batch: " print wp print_int " tracks\n" print
         &tab_state_wave 0 !<
-        0 call player_select
+        call _stash_write_wave
+        call _restore_visible_catalog
+        1 0 call select_track
     else
-
         "Yamufra: wave — new batch is empty\n" print
         &tab_state_wave 4 !<
+        call _restore_visible_catalog
     end
 end
 
-// Flip the wave: 1/-1 starts the next/previous track; at the queue end it refills.
+// Flip the wave: 1/-1 steps inside the wave queue; at its end it refills.
 pub func void wave_flip[int dir]
-    catalog_count 0 <= if
+    var cnt int;
+    &cnt swn !<
+    cnt 0 <= if
         call wave_refill
         return
     end
 
     dir 1 == if
         var cur int;
-        &cur player.current !<
-        cur 0 < if
-            0 call player_select
+        &cur player.np_idx !<
+        var src int;
+        &src player.np_src !<
+        src 1 != cur 0 < && if
+            1 0 call select_track
         else
             var last_idx int;
-            &last_idx catalog_count 1 - !<
+            &last_idx cnt 1 - !<
             cur last_idx >= if
                 call wave_refill
             else
-                call player_next
+                var nxt int;
+                &nxt cur 1 + !<
+                1 nxt call select_track
             end
         end
     else
         var bcur int;
-        &bcur player.current !<
-        bcur 0 > if
-            call player_prev
+        &bcur player.np_idx !<
+        var bsrc int;
+        &bsrc player.np_src !<
+        bsrc 1 == bcur 0 > && if
+            var pcur int;
+            &pcur bcur 1 - !<
+            1 pcur call select_track
         end
     end
 end
 
-// Wave page button: toggle play/pause; refill when the catalog is empty.
+// Play press (panel button, space, wave cover): start the visible feed's
+// first track when nothing plays yet; run a pending wave refill; re-arm the
+// kept NowPlaying track after a quiet stop; otherwise plain toggle.
+pub func void play_pressed[]
+    player.np_src 0 < if
+        active_tab 0 call select_track
+        return
+    end
+    active_tab 1 == wave_refill_pending && if
+        call wave_refill
+        return
+    end
+    audio_armed lnot if
+        &player.playing true !<
+        &player.elapsed 0.0 !<
+        call np_arm_current
+    else
+        call player_toggle
+        call audio_sync_player
+    end
+end
+
+// Wave page cover click: play/pause of the current stream; refill when the
+// queue is empty or a pending refill is queued.
 pub func void wave_toggle_play[]
     catalog_count 0 <= if
         call wave_refill
         return
     end
-    call player_toggle
-    call audio_sync_player
+    call play_pressed
 end
 
 // Header status line for the active tab and its state.
@@ -462,7 +755,9 @@ func void _tab_restore_status[]
     end
 end
 
-// Switch data tabs: stash the current source, restore/load the target, disarm audio.
+// Switch data tabs: stash the current source, restore/load the target.
+// Playback survives the switch (phase 2): no disarm, no selection reset —
+// the queue of the source feed keeps playing in the background.
 pub func void tabs_switch[int t]
     t active_tab != if
 
@@ -477,12 +772,6 @@ pub func void tabs_switch[int t]
         end
 
         &active_tab t !<
-
-        call audio_disarm
-        &player.current -1 !<
-        &player.elapsed 0.0 !<
-        &player.playing false !<
-        &audio_last_tried -2 !<
 
         t 0 == if
             tab_state_chart -1 == if
@@ -512,6 +801,11 @@ pub func void tabs_switch[int t]
             &feed_is_chart 0 !<
         end
 
+        t 1 == wave_refill_pending && if
+            &wave_refill_pending false !<
+            call wave_refill
+        end
+
         call _tab_restore_status
     end
 end
@@ -519,6 +813,8 @@ end
 // Read the OAuth token and load the initial chart tab.
 pub func void tabs_init[]
     "Yamufra: checking authorization...\n" print
+
+    &np_none_buf[0] '\0' !<
 
     _yam_read_token if
         &tab_auth 1 !<

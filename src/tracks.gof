@@ -4,6 +4,7 @@ struct Track
     title_data CStr
     artist_data CStr
     track_id CStr
+    cover_data CStr // final cover URL (https://... with the size preset expanded); empty string when absent
     duration int
     liked bool
 end
