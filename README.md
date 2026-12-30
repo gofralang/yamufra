@@ -1,10 +1,10 @@
 # Yamufra
 
-Yamufra is a compact desktop client for Yandex Music. All application
-logic is written in **Gofra** — a programming language that compiles
-straight to native Apple Silicon machine code — with a thin platform
-glue layer (text rendering, HTTPS, audio) in a few small C /
-Objective-C shims over raylib, libcurl and AVFoundation.
+Yamufra is a compact desktop client for [Yandex Music](https://music.yandex.com). All application
+logic is written in [**Gofra**](https://github.com/gofralang/gofra) — native programming language with a thin platform
+glue layer in a few small C / Objective-C shims over raylib, libcurl and AVFoundation.
+
+<img width="1032" height="695" alt="image" src="https://github.com/user-attachments/assets/b183ea41-77ce-46ef-8a18-efd608106dba" />
 
 ## Features
 
@@ -16,14 +16,7 @@ Objective-C shims over raylib, libcurl and AVFoundation.
     to skip to the next track; the queue refills itself at the end.
     Requires an OAuth token.
   - **Likes** — your liked-tracks feed. Requires an OAuth token.
-- **Real playback.** Tracks travel through Yandex Music's download flow
-  (`download-info` → signed `get-mp3` link) into a local cache
-  (`yamufra-cache/`); replaying a cached track is instant.
-- **Player bar** — play/pause, previous/next, seek bar, likes; plus a
-  drop-down **volume** slider and **playback speed** (0.25x–2x), both
-  remembered across tracks.
-- Dark theme in the spirit of Yandex Music; Cyrillic text renders via
-  the system TTF font.
+- **Playback speed** (0.25x–2x)
 
 ## Build & run
 
