@@ -487,16 +487,16 @@ pub func void np_arm_current[]
     var pv int;
     &pv src call _src_preview !<
     src 0 == if
-       stash_cr[si].track_id stash_cr[si].cover_data call covers_ensure_id
-       stash_cr[si].track_id pv call audio_prepare_for_id
+        stash_cr[si].track_id stash_cr[si].cover_data call covers_ensure_id
+        stash_cr[si].track_id pv call audio_prepare_for_id
     end
     src 1 == if
-         swr[si].track_id swr[si].cover_data call covers_ensure_id
-         swr[si].track_id pv call audio_prepare_for_id
+        swr[si].track_id swr[si].cover_data call covers_ensure_id
+        swr[si].track_id pv call audio_prepare_for_id
     end
     src 2 == if
-         slr[si].track_id slr[si].cover_data call covers_ensure_id
-         slr[si].track_id pv call audio_prepare_for_id
+        slr[si].track_id slr[si].cover_data call covers_ensure_id
+        slr[si].track_id pv call audio_prepare_for_id
     end
 end
 
@@ -562,7 +562,7 @@ pub func void _tab_load_chart[]
     &cn call _yam_chart_flow !<
     call _stash_write_chart
     cn 0 > if
-        "Yamufra: chart loaded: " print cn print_int " tracks (30s previews)\n" print
+        "Yamufra: chart loaded: {cn} tracks (30s previews)\n" print
         &tab_state_chart 0 !<
     else
         "Yamufra: chart unavailable — list is empty\n" print
@@ -586,7 +586,7 @@ pub func void _tab_load_wave[]
             &wp 1 call _yam_populate_nested !<
             call _stash_write_wave
             wp 0 > if
-                "Yamufra: wave loaded: " print wp print_int " tracks\n" print
+                "Yamufra: wave loaded: {wp} tracks\n" print
                 &tab_state_wave 0 !<
             end
             wp 0 == if
@@ -610,7 +610,7 @@ pub func void _tab_load_likes[]
         &la call _yam_likes_flow !<
         call _stash_write_likes
         la 0 > if
-            "Yamufra: likes loaded: " print la print_int " tracks\n" print
+            "Yamufra: likes loaded: {la} tracks\n" print
             &tab_state_likes 0 !<
         end
         la 0 == if
@@ -640,7 +640,7 @@ pub func void wave_refill[]
     var wp int;
     &wp 1 call _yam_populate_nested !<
     wp 0 > if
-        "Yamufra: wave — new batch: " print wp print_int " tracks\n" print
+        "Yamufra: wave — new batch: {wp} tracks\n" print
         &tab_state_wave 0 !<
         call _stash_write_wave
         call _restore_visible_catalog

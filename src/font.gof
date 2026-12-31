@@ -13,28 +13,17 @@ extern pub func int ya_load_font_ex_shim[CStr path, CStr font_out]
 extern pub func void ya_draw_font_text[CStr font_bytes, CStr text, int x, int y, int size_px, Color tint]
 extern pub func int ya_text_width[CStr font_bytes, CStr text, int size_px]
 
-const FONT_ARIAL       = "/System/Library/Fonts/Supplemental/Arial.ttf"
-const FONT_HELVETICA   = "/System/Library/Fonts/Helvetica.ttc"
-const FONT_VERDANA     = "/System/Library/Fonts/Supplemental/Verdana.ttf"
-const FONT_DEJAVU      = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"
-const FONT_DEJAVU_ARCH = "/usr/share/fonts/TTF/DejaVuSans.ttf"
-const FONT_WINDOWS     = "C:/Windows/Fonts/arial.ttf"
-
 var ui_font Font
 var ui_font_ready bool = false
 
 // Load one font candidate into the Font mirror, validate it through the
 // IsFontValid binding, and release partial loads via UnloadFont.
 func bool _ui_try_font[*string path]
-    var n int;
-    &n path.data &ui_font typecast CStr call ya_load_font_ex_shim !<
-    n 0 <= if
+    path.data &ui_font typecast CStr call ya_load_font_ex_shim 0 <= if
         false return
     end
 
-    var bs int;
-    &bs ui_font.baseSize typecast int !<
-    "Yamufra: font loaded: baseSize=" print bs print_int "\n" print
+    "Yamufra: font loaded" print "\n" print
 
     var valid bool;
     &valid ui_font call IsFontValid !<
@@ -47,16 +36,26 @@ func bool _ui_try_font[*string path]
     true return
 end
 
+var font_candidates = [
+  #ifdef OS_DARWIN
+    "/System/Library/Fonts/Supplemental/Arial.ttf",
+    "/System/Library/Fonts/Supplemental/Verdana.ttf",
+  #endif
+  #ifdef OS_LINUX
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+  #endif
+  #ifdef OS_WINDOWS
+    "C:/Windows/Fonts/arial.ttf"
+  #endif
+]
+
 // Load the first available system TTF with Cyrillic coverage.
 pub func void ui_font_init[]
-    FONT_ARIAL call _ui_try_font if return end
-    FONT_HELVETICA call _ui_try_font if return end
-    FONT_VERDANA call _ui_try_font if return end
-    FONT_DEJAVU call _ui_try_font if return end
-    FONT_DEJAVU_ARCH call _ui_try_font if return end
-    FONT_WINDOWS call _ui_try_font if return end
-
-    "WARNING: Yamufra: no Cyrillic-capable TTF font found, text may render incorrectly\n" eprint
+    for font in font_candidates do
+        font ?> call _ui_try_font if return end
+    end
+    "WARNING: Yamufra: no font found, text may render incorrectly\n" eprint
 end
 
 // Draw text with the loaded TTF through the C trampoline (scalar-only
@@ -64,7 +63,9 @@ end
 pub func void ui_text[CStr text, int x, int y, int size_px, Color tint]
     ui_font_ready if
         &ui_font typecast CStr text x y size_px tint call ya_draw_font_text
+        return
     end
+    text x y size_px tint call DrawText
 end
 
 // Measured pixel width of text in the loaded font through the C trampoline
@@ -74,9 +75,7 @@ pub func int ui_text_width[CStr text, int size_px]
     ui_font_ready lnot if
         0 return
     end
-    var w int;
-    &w &ui_font typecast CStr text size_px call ya_text_width !<
-    w return
+    &ui_font typecast CStr text size_px call ya_text_width return
 end
 
 // Unload the font stored in the mirror.

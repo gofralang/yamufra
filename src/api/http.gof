@@ -1,0 +1,4 @@
+#include "std/types.gof"
+
+extern pub func int ya_http_get[CStr url, CStr oauth_token, CStr out, int cap, *int status_out]
+extern pub func int ya_http_post_form[CStr url, CStr oauth_token, CStr form_body, CStr out, int cap, *int status_out]

@@ -1,0 +1,24 @@
+const YM_INFO_URL     = "https://login.yandex.ru/info?format=json"
+const YM_LIKES_PREFIX = "https://api.music.yandex.net/users/"
+const YM_LIKES_SUFFIX = "/likes/tracks?if-modified-since-revision=0"
+const YM_TRACKS_URL   = "https://api.music.yandex.net/tracks"
+const YM_CHART_URL    = "https://api.music.yandex.net/landing3/chart"
+
+const WM_WAVE_LAST_URL  = "https://api.music.yandex.net/rotor/wave/last"
+const WM_STATION_PREFIX = "https://api.music.yandex.net/rotor/station/"
+const WM_TRACKS_SUFFIX  = "/tracks"
+
+const FORM_KEY   = "track-ids="
+const FORM_SEP   = "&"
+const FORM_IDSEP = ":"
+const ARTIST_SEP = ", "
+
+// Cover URIs arrive scheme-less with a '%%' size placeholder; the CDN only
+// serves concrete sizes. "300x300" and "400x400" verified live (HTTP 200 +
+// valid baseline JPEG, real 400x400 pixels) against the music-avatars host;
+// 400x400 picked for the enlarged wave-page cover. Expanded once at parse
+// time into cover_pool.
+const COVER_HTTPS     = "https://"
+const COVER_SIZE_SPEC = "400x400"
+
+const YM_EMPTY_TOKEN = ""

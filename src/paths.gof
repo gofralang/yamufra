@@ -21,7 +21,7 @@ extern pub func *void getenv[CStr name]
 const HOME_ENV       = "HOME"
 const TOKEN_NAME     = "YM_TOKEN"
 const FALLBACK_CACHE = "yamufra-cache" // CWD-relative, when HOME is unusable
-const DIR_MODE       = 493 // 0755
+const DIR_MODE       = 0o755
 
 const LIB_CACHE_TAIL = "/Library/Caches/Yamufra"
 const APPSUP_TAIL    = "/Library/Application Support/Yamufra"

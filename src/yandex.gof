@@ -7,9 +7,10 @@
 #include "./tracks.gof"
 #include "./paths.gof"
 #include "std/json.gof"
+#include "./api/http.gof"
+#include "./api/types.gof"
 
-extern pub func int ya_http_get[CStr url, CStr oauth_token, CStr out, int cap, *int status_out]
-extern pub func int ya_http_post_form[CStr url, CStr oauth_token, CStr form_body, CStr out, int cap, *int status_out]
+#include "./auth.gof"
 
 #define JSON_BUF_CAP 524288
 
@@ -19,15 +20,11 @@ var js_span_start int = 0
 var js_span_len int   = 0
 
 pub func int _js_advance[int p]
-    var r int;
-    &r &json_buf[0] json_len p call json_advance_delims !<
-    r return
+    &json_buf[0] json_len p call json_advance_delims return
 end
 
 pub func int _js_key[*string key, int lo, int hi]
-    var r int;
-    &r &json_buf[0] json_len key.data key.len lo hi call json_find_key !<
-    r return
+    &json_buf[0] json_len key.data key.len lo hi call json_find_key return
 end
 
 func bool _js_quoted[int i]
@@ -56,50 +53,20 @@ func bool _js_quoted[int i]
     true return
 end
 
-func int _js_skip[int i]
-    var r int;
-    &r &json_buf[0] json_len i call json_skip_value !<
-    r return
+pub func int _js_skip[int i]
+    &json_buf[0] json_len i call json_skip_value return
 end
 
-func int _js_int[int i]
-    var r int;
-    &r &json_buf[0] json_len i call json_int_at !<
-    r return
+pub func int _js_int[int i]
+    &json_buf[0] json_len i call json_int_at return
 end
 
 #define YM_DETAIL_LIMIT 128
 #define YM_ARTIST_POOL  16384
-#define YM_TOKEN_CAP    320
 #define YM_FORMS_CAP    5120
 #define YM_TITLE_POOL   32768
 #define YM_URL_BUF_CAP  256
 #define YM_COVER_POOL   32768
-
-const YM_INFO_URL     = "https://login.yandex.ru/info?format=json"
-const YM_LIKES_PREFIX = "https://api.music.yandex.net/users/"
-const YM_LIKES_SUFFIX = "/likes/tracks?if-modified-since-revision=0"
-const YM_TRACKS_URL   = "https://api.music.yandex.net/tracks"
-const YM_CHART_URL    = "https://api.music.yandex.net/landing3/chart"
-
-const WM_WAVE_LAST_URL  = "https://api.music.yandex.net/rotor/wave/last"
-const WM_STATION_PREFIX = "https://api.music.yandex.net/rotor/station/"
-const WM_TRACKS_SUFFIX  = "/tracks"
-
-const FORM_KEY   = "track-ids="
-const FORM_SEP   = "&"
-const FORM_IDSEP = ":"
-const ARTIST_SEP = ", "
-
-// Cover URIs arrive scheme-less with a '%%' size placeholder; the CDN only
-// serves concrete sizes. "300x300" and "400x400" verified live (HTTP 200 +
-// valid baseline JPEG, real 400x400 pixels) against the music-avatars host;
-// 400x400 picked for the enlarged wave-page cover. Expanded once at parse
-// time into cover_pool.
-const COVER_HTTPS     = "https://"
-const COVER_SIZE_SPEC = "400x400"
-
-const YM_EMPTY_TOKEN = ""
 
 const ST_FEED_PREFIX  = "Yandex Music · likes"
 const ST_FEED_ZERO    = "Yandex Music · no likes yet"
@@ -107,8 +74,7 @@ const ST_CHART_PREFIX = "Yandex Music · chart"
 
 pub var forms_buf char[YM_FORMS_CAP]
 pub var url_buf char[YM_URL_BUF_CAP]
-pub var token_buf char[YM_TOKEN_CAP]
-pub var token_len int = 0
+
 pub var artist_pool char[YM_ARTIST_POOL]
 pub var artist_pool_used int = 0
 pub var id_pool char[8192]
@@ -127,102 +93,6 @@ pub var station_buf char[64]
 
 var feed_status_buf char[96]
 var feed_status string
-
-pub func void _feed_finish[int di]
-    &feed_status_buf[di] '\0' !<
-    &feed_status.data &feed_status_buf[0] !<
-    &feed_status.len di !<
-end
-
-pub func void _yam_status_from_sv[*string sv]
-    var nd int;
-    &nd &feed_status_buf[0] 0 sv.data sv.len call copy_bytes !<
-    nd call _feed_finish
-end
-
-pub func void _yam_set_zero_status[]
-    ST_FEED_ZERO call _yam_status_from_sv
-end
-
-pub func void _yam_set_loaded_status[]
-    ST_FEED_PREFIX call _yam_status_from_sv
-end
-
-pub func void _yam_set_chart_status[]
-    ST_CHART_PREFIX call _yam_status_from_sv
-end
-
-// Read a whole file given as a raw C path into token_buf; bytes or -1.
-// (Dynamic paths cannot travel as *string values — aggregates of 9..16 bytes
-// are not passable yet — so this goes through the CStr io primitives.)
-pub func int _read_token_file[CStr path]
-    var fd int;
-    &fd path O_RDONLY 0 call open_fd_cstr !<
-    fd 0 < if
-        -1 return
-    end
-
-    var total int    = 0;
-    var reading bool = true;
-    while reading do
-        var chunk int;
-        &chunk fd &token_buf[total] YM_TOKEN_CAP 1 - total - call read_fd_cstr !<
-        chunk 0 <= if
-            &reading false !<
-        else
-            &total total chunk + !<
-        end
-    end
-
-    fd call close_fd drop
-    total return
-end
-
-// Read the OAuth token from YM_TOKEN in the working directory.
-pub func bool _yam_read_token[]
-    var n int;
-    var ch char;
-    var ci int;
-    var ti int;
-    var stop bool = false;
-
-    // Single canonical location (macOS: ~/Library/Application Support/Yamufra).
-    &n &cfg_token_buf[0] call _read_token_file !<
-
-    n 0 <= if
-        false return
-    end
-
-    while stop lnot do
-        n 0 > if
-            &ti n 1 - !<
-            &ch token_buf[ti] !<
-            &ci ch typecast int !<
-            ci 10 == if
-                &n n 1 - !<
-            else
-                ci 13 == if
-                    &n n 1 - !<
-                else
-                    ci 32 == if
-                        &n n 1 - !<
-                    else
-                        &stop true !<
-                    end
-                end
-            end
-        else
-            &stop true !<
-        end
-    end
-
-    &token_buf[n] '\0' !<
-    &token_len n !<
-
-    true return
-end
-
-// Resolve the account id via login.yandex.ru/info.
 pub func int _yam_fetch_uid[]
     var n int;
     var k int;
@@ -251,60 +121,49 @@ pub func int _yam_fetch_uid[]
 
     u return
 end
+pub func void _feed_finish[int di]
+    &feed_status_buf[di] '\0' !<
+    &feed_status.data &feed_status_buf[0] !<
+    &feed_status.len di !<
+end
+
+pub func void _yam_status_from_sv[*string sv]
+    var nd int;
+    &nd &feed_status_buf[0] 0 sv.data sv.len call copy_bytes !<
+    nd call _feed_finish
+end
+
+pub func void _yam_set_zero_status[]
+    ST_FEED_ZERO call _yam_status_from_sv
+end
+
+pub func void _yam_set_loaded_status[]
+    ST_FEED_PREFIX call _yam_status_from_sv
+end
+
+pub func void _yam_set_chart_status[]
+    ST_CHART_PREFIX call _yam_status_from_sv
+end
 
 pub func int _yam_build_likes_url[int uid]
     var di int;
     var nd int;
+    var num_buf char[21];
+    var num_sv string;
 
     &di 0 !<
 
     &nd &url_buf[0] di YM_LIKES_PREFIX.data YM_LIKES_PREFIX.len call copy_bytes !<
     &di nd !<
 
-    &nd &url_buf[0] di uid call _yam_put_long !<
+    &nd uid &num_buf 20 &num_sv call int_to_string !<
+    &nd &url_buf[0] di &num_buf[0] nd call copy_bytes !<
     &di nd !<
 
     &nd &url_buf[0] di YM_LIKES_SUFFIX.data YM_LIKES_SUFFIX.len call copy_bytes !<
     &di nd !<
 
     &url_buf[di] '\0' !<
-
-    di return
-end
-
-pub func int _yam_put_long[CStr dst, int di, int v]
-    var rev char[24];
-    var cnt int = 0;
-    var idx int;
-    var neg bool = false;
-
-    v 0 < if
-        &neg true !<
-        &v v -1 * !<
-    end
-
-    v 0 == if
-        &rev[0] '0' !<
-        &cnt 1 !<
-    end
-
-    while v 0 > do
-        &rev[cnt] v 10 % '0' + !<
-        &cnt cnt 1 + !<
-        &v v 10 / !<
-    end
-
-    neg if
-        &dst[di] '-' !<
-        &di di 1 + !<
-    end
-
-    &idx cnt 1 - !<
-    while idx 0 >= do
-        &dst[di] rev[idx] !<
-        &di di 1 + !<
-        &idx idx 1 - !<
-    end
 
     di return
 end
@@ -793,7 +652,7 @@ pub func int _yam_populate[]
     end
 
     skipped 0 > if
-        "Yamufra: skipped likes without a title: " print skipped print_int "\n" print
+        "Yamufra: skipped likes without a title: {skipped}\n" print
     end
 
     added return
@@ -1085,7 +944,7 @@ pub func int _yam_populate_nested[int wave_mode]
     end
 
     skipped 0 > if
-        "Yamufra: skipped chart entries without a title: " print skipped print_int "\n" print
+        "Yamufra: skipped chart entries without a title: {skipped}\n" print
     end
 
     added return
@@ -1099,7 +958,7 @@ pub func int _yam_chart_flow[]
     &json_len n !<
 
     n 0 <= if
-        "Yamufra: chart not fetched (http " print yam_http_status print_int ")\n" print
+        "Yamufra: chart not fetched (http {yam_http_status})\n" print
         -1 return
     end
 
@@ -1126,7 +985,7 @@ pub func int _yam_wave_fetch[]
     &n WM_WAVE_LAST_URL.data &token_buf[0] &json_buf[0] JSON_BUF_CAP &yam_http_status call ya_http_get !<
     &json_len n !<
     n 0 <= if
-        "Yamufra: last wave station not fetched (http " print yam_http_status print_int ")\n" print
+        "Yamufra: last wave station not fetched (http {yam_http_status})\n" print
         -1 return
     end
 
@@ -1169,12 +1028,12 @@ pub func int _yam_wave_fetch[]
     &n &url_buf[0] &token_buf[0] &json_buf[0] JSON_BUF_CAP &yam_http_status call ya_http_get !<
     &json_len n !<
     n 0 <= if
-        "Yamufra: wave queue not fetched (http " print yam_http_status print_int ")\n" print
+        "Yamufra: wave queue not fetched (http {yam_http_status})\n" print
         -1 return
     end
 
     yam_http_status 400 >= if
-        "Yamufra: wave queue error (http " print yam_http_status print_int ")\n" print
+        "Yamufra: wave queue error (http {yam_http_status})\n" print
         -1 return
     end
 
@@ -1186,14 +1045,14 @@ pub func int _yam_likes_flow[]
     var uid int;
     &uid call _yam_fetch_uid !<
     uid 0 <= if
-        "Yamufra: failed to get the account id (http " print yam_http_status print_int ", stage " print yam_diag print_int ")\n" print
+        "Yamufra: failed to get the account id (http {yam_http_status}, stage {yam_diag})\n" print
         -1 return
     end
 
     var ln int;
     &ln uid call _yam_fetch_likes !<
     ln 0 <= if
-        "Yamufra: likes feed unavailable (http " print yam_http_status print_int ")\n" print
+        "Yamufra: likes feed unavailable (http {yam_http_status})\n" print
         -1 return
     end
 
@@ -1211,7 +1070,7 @@ pub func int _yam_likes_flow[]
     var dn int;
     &dn call _yam_fetch_details !<
     dn 0 <= if
-        "Yamufra: track details not fetched (http " print yam_http_status print_int ")\n" print
+        "Yamufra: track details not fetched (http {yam_http_status})\n" print
         -1 return
     end
 

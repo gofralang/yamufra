@@ -4,11 +4,11 @@
 #include "std/string.gof"
 #include "std/xml.gof"
 #include "bindings/raylib"
+#include "std/crypto/md5"
 
 #include "./tracks.gof"
 #include "./player.gof"
 #include "./yandex.gof"
-#include "./md5.gof"
 
 extern pub func int ya_music_load[CStr path]
 extern pub func void ya_music_unload[]
@@ -70,32 +70,17 @@ const CACHE_COVER   = ".cover.jpg"
 // itself is resolved by paths_init (absolute under ~/Library on macOS,
 // CWD-relative elsewhere); this only guarantees it exists.
 func bool _cache_dir_ready[]
-    var rc int;
-    &rc &cache_dir_buf[0] DIR_MODE call mkdir_cstr !<
-    rc 0 == if
-        true return
-    end
-    rc -17 == if // EEXIST: the directory is already there
-        true return
-    end
-    false return
+    &cache_dir_buf[0] DIR_MODE call mkdir_if_needed return
 end
 
 // True when path opens and holds at least one byte. Pub: covers.gof reuses
 // it for the .cover.jpg cache-hit check.
 pub func bool _file_present[CStr path]
-    var fd int;
-    var sz int;
-    &fd path O_RDONLY 0 call open_fd_cstr !<
-    fd 0 < if
-        false return
-    end
-    &sz fd call file_size !<
-    fd call close_fd drop
-    sz 0 > if
-        true return
-    end
-    false return
+    var str string;
+    &str.data path !<
+    &str.len path cstr_len !<
+
+    &str call file_size_for_path 0 > return
 end
 
 // Build <cache-dir>/<sanitized id>[.preview].mp3 into out (NUL-terminated);
@@ -273,40 +258,11 @@ func float audio_length_sec[]
     wf return
 end
 
-// Byte-equal compare of two NUL-terminated ids (char compares via int cast,
-// graph trap #10).
-func bool _ids_eq[CStr a, CStr b]
-    var i int = 0;
-    var ca char;
-    var cb char;
-    var cai int;
-    var cbi int;
-    var stop bool;
-    var res bool = true;
-
-    &stop false !<
-    while stop lnot do
-        &ca a[i] !<
-        &cb b[i] !<
-        &cai ca typecast int !<
-        &cbi cb typecast int !<
-        cai cbi != if
-            &res false !<
-            &stop true !<
-        end
-        cai 0 == if
-            &stop true !<
-        end
-        &i i 1 + !<
-    end
-    res return
-end
-
 // True when the armed stream is the NowPlaying track (id compare, graph
 // trap #12 style: mirrors are refreshed every frame by tabs.gof).
 pub func bool audio_matches_np[]
     audio_armed if
-        &audio_armed_id_buf[0] np_track_id call _ids_eq if
+        &audio_armed_id_buf[0] np_track_id call cstr_eq if
             true return
         end
     end
@@ -316,12 +272,11 @@ end
 // Init the audio device; false means silent mode.
 pub func bool audio_startup[]
     call InitAudioDevice
-    var ok bool;
-    &ok call IsAudioDeviceReady !<
-    ok lnot if
-        "Yamufra: audio device unavailable — silent mode\n" print
+    call IsAudioDeviceReady lnot if
+        true return
     end
-    ok return
+    "Yamufra: audio device unavailable — silent mode\n" print
+    false return
 end
 
 pub func void audio_shutdown[]
@@ -589,11 +544,11 @@ pub func void audio_prepare_for_id[CStr track_id, int preview]
 
         &bytes &resolved_buf[0] &cache_path_buf[0] call ya_http_download_to_file !<
         bytes 0 <= if
-            "Yamufra: track download failed (" print bytes print_int ")\n" print
+            "Yamufra: track download failed ({bytes})" println
             return
         end
 
-        "Yamufra: audio downloaded: " print bytes print_int " bytes\n" print
+        "Yamufra: audio downloaded: {bytes} bytes" println
     end
 
     var mrc int;

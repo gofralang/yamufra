@@ -36,7 +36,13 @@ else
     GOFRA=(poetry run gofra)
 fi
 
-"${GOFRA[@]}" build "$ROOT/src/main.gof" --cache-dir "$ROOT/.build" -lraylib \
+"${GOFRA[@]}" build "$ROOT/src/main.gof" --cache-dir "$ROOT/.build" -lraylib -lcurl \
+    --feature modules \
+    --feature string-interpolation \
+    --feature struct-methods \
+    --feature slices \
+    --profile release \
+    --no-feature best-fitting-number-inference \
     --linker-arg "$SHIM_OBJ" \
     --linker-arg "$CURL_OBJ" \
     --linker-arg "$PLAYER_OBJ" \
@@ -45,7 +51,7 @@ fi
     --linker-arg=-framework --linker-arg=Foundation \
     --linker-arg=-framework --linker-arg=CoreGraphics \
     --linker-arg=-framework --linker-arg=ImageIO \
-    --linker-arg=-lcurl \
-    -o "$OUT"
+    -o "$OUT" 
+  
 
 echo "built: $OUT"
